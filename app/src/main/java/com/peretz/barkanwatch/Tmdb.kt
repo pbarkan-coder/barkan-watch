@@ -52,6 +52,29 @@ class Tmdb(ctx: Context) {
         return a
     }
 
+    /** Where a title can be watched in Israel (TMDB data, which comes from JustWatch). */
+    data class Where(val stream: List<String>, val rent: List<String>, val buy: List<String>, val link: String?) {
+        val all get() = (stream + rent + buy).distinct()
+    }
+
+    suspend fun whereToWatch(item: Title): Where? {
+        val id = item.tmdb ?: return null
+        if (!enabled) return null
+        val text = withContext(Dispatchers.IO) {
+            Net.get("https://api.themoviedb.org/3/${if (item.isMovie) "movie" else "tv"}/$id/watch/providers?api_key=${Net.enc(key)}")
+        } ?: return null
+        val il = JSONObject(text).optJSONObject("results")?.optJSONObject("IL") ?: return Where(emptyList(), emptyList(), emptyList(), null)
+        fun names(k: String): List<String> {
+            val a = il.optJSONArray(k) ?: return emptyList()
+            return (0 until a.length()).mapNotNull { a.optJSONObject(it)?.optString("provider_name")?.takeIf { n -> n.isNotBlank() } }
+        }
+        return Where(
+            (names("flatrate") + names("free") + names("ads")).distinct(),
+            names("rent"), names("buy"),
+            il.optString("link").takeIf { it.startsWith("https://") },
+        )
+    }
+
     /** TMDB search in Hebrew: (tmdb id, is movie) pairs, best first. */
     suspend fun search(query: String): List<Pair<Int, Boolean>> {
         if (!enabled) return emptyList()

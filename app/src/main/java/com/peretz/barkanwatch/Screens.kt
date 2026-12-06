@@ -739,6 +739,8 @@ private fun DetailsDialog(
                 Text(kindYear(item) + (item.genres.take(4).takeIf { it.isNotEmpty() }?.joinToString(", ", " · ") { genreName(it) } ?: ""))
                 if (item.overview.isNotBlank()) Text(item.overview.take(400), fontSize = 14.sp, color = Color.DarkGray)
                 HorizontalDivider()
+                WhereToWatch(tmdb, item, art?.hebrew)
+                HorizontalDivider()
                 if (loading) {
                     LinearProgressIndicator(Modifier.fillMaxWidth())
                 } else {
@@ -787,6 +789,56 @@ private fun DetailsDialog(
         confirmButton = { TextButton(onClick = onClose) { Text("סגור") } },
         dismissButton = { TextButton(onClick = { openUrl(ctx, item.traktUrl) }) { Text("פתח ב-Trakt") } },
     )
+}
+
+/** Netflix, yes+, yes VOD and the other services in Israel that have the title. */
+@Composable
+private fun WhereToWatch(tmdb: Tmdb, item: Title, hebrew: String?) {
+    val ctx = LocalContext.current
+    var where by remember { mutableStateOf<Tmdb.Where?>(null) }
+    var loading by remember { mutableStateOf(tmdb.enabled) }
+    LaunchedEffect(item.key) {
+        if (tmdb.enabled) where = runCatching { tmdb.whereToWatch(item) }.getOrNull()
+        loading = false
+    }
+
+    Text("איפה אפשר לראות", fontWeight = FontWeight.Bold)
+    val w = where
+    when {
+        loading -> LinearProgressIndicator(Modifier.fillMaxWidth())
+        !tmdb.enabled -> Text("כדי לראות כאן את שירותי הצפייה צריך מפתח TMDB. בינתיים אפשר לחפש:", fontSize = 14.sp, color = Color.Gray)
+        w == null -> Text("המידע לא זמין כרגע.", fontSize = 14.sp, color = Color.Gray)
+        else -> {
+            fun has(vararg words: String) = w.all.filter { n -> words.any { n.lowercase().contains(it) } }
+            val netflix = has("netflix")
+            val yesPlus = has("yes+", "yes plus", "yesplus", "sting")
+            val yesVod = has("yes").filter { it !in yesPlus }
+            val known = (netflix + yesPlus + yesVod).toSet()
+            val other = w.all.filter { it !in known }
+            fun line(label: String, found: List<String>) {
+                val text = if (found.isEmpty()) "לא" else "✓ " + found.joinToString(", ")
+                Text("$label: $text", fontSize = 15.sp, color = if (found.isEmpty()) Color.Gray else Color(0xFF2E7D32))
+            }
+            line("Netflix", netflix)
+            line("yes+", yesPlus)
+            line("yes VOD", yesVod)
+            Text(
+                "אחר: " + (other.joinToString(", ").ifEmpty { "לא נמצא" }),
+                fontSize = 15.sp, color = if (other.isEmpty()) Color.Gray else Color.Black,
+            )
+            if (w.all.isNotEmpty() && w.stream.isEmpty()) Text("להשכרה או לקנייה בלבד.", fontSize = 13.sp, color = Color.Gray)
+            Text("המידע מ-JustWatch, ולא תמיד מעודכן.", fontSize = 12.sp, color = Color.Gray)
+        }
+    }
+    val q = Net.enc(item.title)
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        OutlinedButton(onClick = { openUrl(ctx, "https://www.justwatch.com/il/search?q=$q") }, contentPadding = PaddingValues(horizontal = 10.dp)) {
+            Text("JustWatch", fontSize = 13.sp)
+        }
+        OutlinedButton(onClick = {
+            openUrl(ctx, "https://www.google.com/search?q=" + Net.enc((hebrew ?: item.title) + " לצפייה ישירה נטפליקס yes"))
+        }, contentPadding = PaddingValues(horizontal = 10.dp)) { Text("חיפוש בגוגל", fontSize = 13.sp) }
+    }
 }
 
 @Composable
