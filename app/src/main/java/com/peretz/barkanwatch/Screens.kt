@@ -121,19 +121,26 @@ private fun LoginScreen(trakt: Trakt, onDone: () -> Unit) {
     var error by remember { mutableStateOf<String?>(null) }
     var working by remember { mutableStateOf(false) }
     val redirect = AuthRedirect.uri
+    val scope = rememberCoroutineScope()
 
+    // The sign-in runs in its own coroutine: clearing AuthRedirect.uri restarts this
+    // effect, which must not cancel the token exchange that is under way.
     LaunchedEffect(redirect) {
         val r = redirect ?: return@LaunchedEffect
-        AuthRedirect.uri = null
         working = true
         error = null
-        try {
-            trakt.finishLogin(r)
-            onDone()
-        } catch (e: Exception) {
-            error = errorText(e)
+        scope.launch {
+            try {
+                trakt.finishLogin(r)
+                onDone()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = errorText(e)
+            }
+            working = false
         }
-        working = false
+        AuthRedirect.uri = null
     }
 
     Column(
@@ -222,6 +229,8 @@ private fun <T> rememberLoad(refresh: Int, load: suspend () -> T): Triple<T?, St
         error = null
         try {
             data = load()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             error = errorText(e)
         }
