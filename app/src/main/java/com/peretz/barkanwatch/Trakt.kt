@@ -285,6 +285,44 @@ class Trakt(ctx: Context) {
 
     suspend fun markMovie(movie: Title) { post("/sync/history", idsBody(movie)) }
 
+    // ---------------------------------------------------------------- Undo and ratings
+
+    /** One play in the history: its id (needed to remove exactly this play) and, for a show, the episode. */
+    data class Play(val id: Long, val watchedAt: Instant?, val episode: Episode?)
+
+    private fun plays(json: String): List<Play> = JSONArray(json).objects().mapNotNull { o ->
+        val id = o.optLong("id").takeIf { it > 0 } ?: return@mapNotNull null
+        Play(id, instant(o.optString("watched_at")), episode(o.optJSONObject("episode")))
+    }
+
+    /** The latest play of a movie, or the latest episode watched of a show. */
+    suspend fun lastPlay(item: Title): Play? =
+        plays(get("/sync/history/${if (item.isMovie) "movies" else "shows"}/${item.trakt}?limit=1")).firstOrNull()
+
+    suspend fun lastEpisodePlay(ep: Episode): Play? =
+        plays(get("/sync/history/episodes/${ep.trakt}?limit=1")).firstOrNull()
+
+    /** Removes one play from the history (only that play, not earlier viewings). */
+    suspend fun removePlay(play: Play) {
+        post("/sync/history/remove", JSONObject().put("ids", JSONArray().put(play.id)))
+    }
+
+    suspend fun undoEpisode(ep: Episode): Boolean = lastEpisodePlay(ep)?.let { removePlay(it); true } ?: false
+    suspend fun undoMovie(movie: Title): Boolean = lastPlay(movie)?.let { removePlay(it); true } ?: false
+
+    /** The user's rating (1 to 10) of a movie or show, or null. */
+    suspend fun myRating(item: Title): Int? {
+        val kind = if (item.isMovie) "movies" else "shows"
+        return ratings(kind)[item.trakt]
+    }
+
+    suspend fun rate(item: Title, rating: Int) {
+        val entry = JSONObject().put("rating", rating).put("ids", JSONObject().put("trakt", item.trakt))
+        post("/sync/ratings", JSONObject().put(if (item.isMovie) "movies" else "shows", JSONArray().put(entry)))
+    }
+
+    suspend fun unrate(item: Title) { post("/sync/ratings/remove", idsBody(item)) }
+
     // ---------------------------------------------------------------- Search
 
     suspend fun search(query: String): List<Title> =

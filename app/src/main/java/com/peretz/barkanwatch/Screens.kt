@@ -9,6 +9,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -163,6 +164,15 @@ private fun LoginScreen(trakt: Trakt, onDone: () -> Unit) {
 
 // ==================================================================== Main
 
+/** Actions every screen can use: undoable messages, the title details, asking for a rating. */
+private class Ui(
+    val undoable: (String, suspend () -> Unit) -> Unit,
+    val open: (Title) -> Unit,
+    val askRate: (Title) -> Unit,
+)
+
+private val LocalUi = staticCompositionLocalOf<Ui> { error("Ui not provided") }
+
 private enum class Tab(val label: String, val icon: ImageVector) {
     UpNext("לראות עכשיו", Icons.Default.PlayArrow),
     Calendar("פרקים חדשים", Icons.Default.DateRange),
@@ -179,6 +189,31 @@ private fun MainScreen(trakt: Trakt, tmdb: Tmdb, onLogout: () -> Unit) {
     val snack = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val toast: (String) -> Unit = { msg -> scope.launch { snack.showSnackbar(msg) } }
+    var details by remember { mutableStateOf<Title?>(null) }
+    var rateItem by remember { mutableStateOf<Title?>(null) }
+    val ui = remember {
+        Ui(
+            undoable = { msg, undo ->
+                scope.launch {
+                    snack.currentSnackbarData?.dismiss()
+                    val r = snack.showSnackbar(msg, actionLabel = "בטל", duration = SnackbarDuration.Long)
+                    if (r == SnackbarResult.ActionPerformed) {
+                        try {
+                            undo()
+                            refresh++
+                            snack.showSnackbar("הסימון בוטל ב-Trakt")
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            snack.showSnackbar(errorText(e))
+                        }
+                    }
+                }
+            },
+            open = { details = it },
+            askRate = { rateItem = it },
+        )
+    }
 
     Scaffold(
         topBar = {
@@ -205,15 +240,24 @@ private fun MainScreen(trakt: Trakt, tmdb: Tmdb, onLogout: () -> Unit) {
         },
         snackbarHost = { SnackbarHost(snack) },
     ) { pad ->
-        Column(Modifier.padding(pad).fillMaxSize()) {
-            UpdateBanner()
-            when (tab) {
-                Tab.UpNext -> UpNextScreen(trakt, tmdb, refresh, toast)
-                Tab.Calendar -> CalendarScreen(trakt, tmdb, refresh, toast)
-                Tab.History -> HistoryScreen(trakt, tmdb, refresh)
-                Tab.Watchlist -> WatchlistScreen(trakt, tmdb, refresh, toast)
+        CompositionLocalProvider(LocalUi provides ui) {
+            Column(Modifier.padding(pad).fillMaxSize()) {
+                UpdateBanner()
+                when (tab) {
+                    Tab.UpNext -> UpNextScreen(trakt, tmdb, refresh, toast)
+                    Tab.Calendar -> CalendarScreen(trakt, tmdb, refresh, toast)
+                    Tab.History -> HistoryScreen(trakt, tmdb, refresh)
+                    Tab.Watchlist -> WatchlistScreen(trakt, tmdb, refresh, toast)
+                }
             }
         }
+    }
+    details?.let { t ->
+        DetailsDialog(trakt, tmdb, t, onClose = { details = null }, onChanged = { refresh++ }, toast = toast,
+            onRate = { details = null; rateItem = t })
+    }
+    rateItem?.let { t ->
+        RateDialog(trakt, tmdb, t, onClose = { rateItem = null }, onSaved = { msg -> rateItem = null; toast(msg); if (tab == Tab.History) refresh++ })
     }
     if (settings) SettingsDialog(trakt, tmdb, onClose = { settings = false }, onLogout = { settings = false; onLogout() })
 }
@@ -258,12 +302,12 @@ private fun TitleCard(
     extra: @Composable ColumnScope.() -> Unit = {},
     actions: @Composable RowScope.() -> Unit = {},
 ) {
-    val ctx = LocalContext.current
+    val ui = LocalUi.current
     var art by remember(item.key) { mutableStateOf(tmdb.cached(item)) }
     LaunchedEffect(item.key) { if (art == null) art = runCatching { tmdb.art(item) }.getOrNull() }
     val hebrew = art?.hebrew
     Card(
-        Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp).clickable { openUrl(ctx, item.traktUrl) },
+        Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp).clickable { ui.open(item) },
         colors = CardDefaults.cardColors(containerColor = Color.White),
     ) {
         Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -297,6 +341,7 @@ private fun episodeLine(e: Episode) = e.code + if (e.title.isNotBlank()) ": ${e.
 
 @Composable
 private fun UpNextScreen(trakt: Trakt, tmdb: Tmdb, refresh: Int, toast: (String) -> Unit) {
+    val ui = LocalUi.current
     val (loaded, error, loading) = rememberLoad(refresh) { trakt.upNext() }
     var list by remember(loaded) { mutableStateOf(loaded) }
     var busy by remember { mutableStateOf<String?>(null) }
@@ -330,7 +375,9 @@ private fun UpNextScreen(trakt: Trakt, tmdb: Tmdb, refresh: Int, toast: (String)
                                             if (updated == null) l.filter { it.show.key != u.show.key }
                                             else listOf(updated) + l.filter { it.show.key != u.show.key }
                                         }
-                                        toast("סומן ב-Trakt: ${u.next.code}")
+                                        val ep = u.next
+                                        ui.undoable("סומן ב-Trakt: ${ep.code}") { trakt.undoEpisode(ep) }
+                                        if (updated == null) ui.askRate(u.show)
                                     } catch (e: Exception) {
                                         toast(errorText(e))
                                     }
@@ -349,6 +396,7 @@ private fun UpNextScreen(trakt: Trakt, tmdb: Tmdb, refresh: Int, toast: (String)
 
 @Composable
 private fun CalendarScreen(trakt: Trakt, tmdb: Tmdb, refresh: Int, toast: (String) -> Unit) {
+    val ui = LocalUi.current
     val today = LocalDate.now(zone)
     val (entries, error, loading) = rememberLoad(refresh) { trakt.calendar(today.minusDays(7), 22) }
     var done by remember { mutableStateOf(setOf<Int>()) }
@@ -399,7 +447,11 @@ private fun CalendarScreen(trakt: Trakt, tmdb: Tmdb, refresh: Int, toast: (Strin
                                             try {
                                                 trakt.markEpisode(e.episode)
                                                 done = done + e.episode.trakt
-                                                toast("סומן ב-Trakt: ${e.episode.code}")
+                                                val ep = e.episode
+                                                ui.undoable("סומן ב-Trakt: ${ep.code}") {
+                                                    trakt.undoEpisode(ep)
+                                                    done = done - ep.trakt
+                                                }
                                             } catch (ex: Exception) {
                                                 toast(errorText(ex))
                                             }
@@ -506,6 +558,7 @@ private fun HistoryScreen(trakt: Trakt, tmdb: Tmdb, refresh: Int) {
 
 @Composable
 private fun WatchlistScreen(trakt: Trakt, tmdb: Tmdb, refresh: Int, toast: (String) -> Unit) {
+    val ui = LocalUi.current
     val (loaded, error, loading) = rememberLoad(refresh) { trakt.watchlist() }
     var list by remember(loaded) { mutableStateOf(loaded) }
     var query by rememberSaveable { mutableStateOf("") }
@@ -537,13 +590,13 @@ private fun WatchlistScreen(trakt: Trakt, tmdb: Tmdb, refresh: Int, toast: (Stri
         }
     }
 
-    fun act(item: Title, what: suspend () -> Unit, done: String, after: () -> Unit) {
+    fun act(item: Title, what: suspend () -> Unit, done: String?, after: () -> Unit) {
         busy = item.key
         scope.launch {
             try {
                 what()
                 after()
-                toast(done)
+                done?.let(toast)
             } catch (e: Exception) {
                 toast(errorText(e))
             }
@@ -590,8 +643,10 @@ private fun WatchlistScreen(trakt: Trakt, tmdb: Tmdb, refresh: Int, toast: (Stri
                                 }
                                 if (t.isMovie) {
                                     TextButton(enabled = busy == null, onClick = {
-                                        act(t, { trakt.markMovie(t) }, "סומן כנצפה ב-Trakt") {
+                                        act(t, { trakt.markMovie(t) }, null) {
                                             list = list?.filter { it.item.key != t.key }
+                                            ui.undoable("סומן כנצפה ב-Trakt") { trakt.undoMovie(t) }
+                                            ui.askRate(t)
                                         }
                                     }) { Text("ראיתי") }
                                 }
@@ -618,14 +673,20 @@ private fun WatchlistScreen(trakt: Trakt, tmdb: Tmdb, refresh: Int, toast: (Stri
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             if (t.isMovie) {
                                 Button(enabled = busy == null, contentPadding = PaddingValues(horizontal = 10.dp), onClick = {
-                                    act(t, { trakt.markMovie(t); runCatching { trakt.removeFromWatchlist(t) } }, "סומן כנצפה והוסר מהרשימה") {
+                                    act(t, { trakt.markMovie(t); runCatching { trakt.removeFromWatchlist(t) } }, null) {
                                         list = list?.filter { it.item.key != t.key }
+                                        ui.undoable("סומן כנצפה והוסר מהרשימה") {
+                                            trakt.undoMovie(t)
+                                            trakt.addToWatchlist(t)
+                                        }
+                                        ui.askRate(t)
                                     }
                                 }) { Text(if (busy == t.key) "..." else "ראיתי") }
                             }
                             IconButton(enabled = busy == null, onClick = {
-                                act(t, { trakt.removeFromWatchlist(t) }, "הוסר מהרשימה") {
+                                act(t, { trakt.removeFromWatchlist(t) }, null) {
                                     list = list?.filter { it.item.key != t.key }
+                                    ui.undoable("הוסר מהרשימה") { trakt.addToWatchlist(t) }
                                 }
                             }) { Icon(Icons.Default.Delete, "הסר מהרשימה", tint = Color.Gray) }
                         }
@@ -634,6 +695,166 @@ private fun WatchlistScreen(trakt: Trakt, tmdb: Tmdb, refresh: Int, toast: (Stri
             }
         }
     }
+}
+
+// ==================================================================== Details and rating
+
+private val ratingWords = mapOf(
+    1 to "גרוע מאוד", 2 to "גרוע", 3 to "חלש", 4 to "לא משהו", 5 to "בינוני",
+    6 to "סביר", 7 to "טוב", 8 to "טוב מאוד", 9 to "מצוין", 10 to "מושלם",
+)
+
+private fun isCancel(e: Throwable) = e is kotlinx.coroutines.CancellationException
+
+@Composable
+private fun DetailsDialog(
+    trakt: Trakt, tmdb: Tmdb, item: Title,
+    onClose: () -> Unit, onChanged: () -> Unit, toast: (String) -> Unit, onRate: () -> Unit,
+) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val art = tmdb.cached(item)
+    var rating by remember { mutableStateOf<Int?>(null) }
+    var play by remember { mutableStateOf<Trakt.Play?>(null) }
+    var loading by remember { mutableStateOf(true) }
+    var confirm by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+
+    LaunchedEffect(item.key) {
+        coroutineScope {
+            val r = async { runCatching { trakt.myRating(item) }.getOrNull() }
+            val p = async { runCatching { trakt.lastPlay(item) }.getOrNull() }
+            rating = r.await()
+            play = p.await()
+        }
+        loading = false
+    }
+
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text(art?.hebrew ?: item.title) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (art?.hebrew != null) Text(item.title, color = Color.Gray)
+                Text(kindYear(item) + (item.genres.take(4).takeIf { it.isNotEmpty() }?.joinToString(", ", " · ") { genreName(it) } ?: ""))
+                if (item.overview.isNotBlank()) Text(item.overview.take(400), fontSize = 14.sp, color = Color.DarkGray)
+                HorizontalDivider()
+                if (loading) {
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                } else {
+                    Text(rating?.let { "הציון שלך: ★ $it/10 (${ratingWords[it]})" } ?: "עוד לא נתת ציון.")
+                    Button(onClick = onRate) { Text(if (rating == null) "תן ציון" else "שנה ציון") }
+                    val p = play
+                    if (p != null) {
+                        val whenText = p.watchedAt?.atZone(zone)?.format(dateFmt) ?: ""
+                        val what = p.episode?.let { episodeLine(it) } ?: "הסרט"
+                        Text("צפייה אחרונה שסומנה: $what" + if (whenText.isNotEmpty()) ", $whenText" else "", fontSize = 14.sp)
+                        OutlinedButton(
+                            enabled = !busy,
+                            onClick = {
+                                if (!confirm) { confirm = true; return@OutlinedButton }
+                                busy = true
+                                scope.launch {
+                                    try {
+                                        trakt.removePlay(p)
+                                        toast("הצפייה בוטלה ב-Trakt: $what")
+                                        onChanged()
+                                        onClose()
+                                    } catch (e: Exception) {
+                                        if (isCancel(e)) throw e
+                                        toast(errorText(e))
+                                        busy = false
+                                    }
+                                }
+                            },
+                        ) {
+                            Text(
+                                when {
+                                    busy -> "מבטל..."
+                                    confirm -> "לחץ שוב לאישור הביטול"
+                                    p.episode != null -> "בטל את הסימון של ${p.episode.code}"
+                                    else -> "בטל את סימון הצפייה"
+                                },
+                                color = Red,
+                            )
+                        }
+                    } else {
+                        Text("אין צפיות מסומנות.", fontSize = 14.sp, color = Color.Gray)
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onClose) { Text("סגור") } },
+        dismissButton = { TextButton(onClick = { openUrl(ctx, item.traktUrl) }) { Text("פתח ב-Trakt") } },
+    )
+}
+
+@Composable
+private fun RateDialog(trakt: Trakt, tmdb: Tmdb, item: Title, onClose: () -> Unit, onSaved: (String) -> Unit) {
+    val scope = rememberCoroutineScope()
+    var current by remember { mutableStateOf<Int?>(null) }
+    var chosen by remember { mutableStateOf<Int?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val name = tmdb.cached(item)?.hebrew ?: item.title
+
+    LaunchedEffect(item.key) {
+        current = runCatching { trakt.myRating(item) }.getOrNull()
+        if (chosen == null) chosen = current
+    }
+
+    fun save(action: suspend () -> Unit, msg: String) {
+        busy = true
+        error = null
+        scope.launch {
+            try {
+                action()
+                onSaved(msg)
+            } catch (e: Exception) {
+                if (isCancel(e)) throw e
+                error = errorText(e)
+                busy = false
+            }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text("ציון ל$name") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(if (item.isMovie) "כמה אהבת את הסרט?" else "כמה אהבת את הסדרה?")
+                listOf(1..5, 6..10).forEach { range ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        range.forEach { n ->
+                            FilterChip(
+                                selected = chosen == n,
+                                onClick = { chosen = n },
+                                label = { Text("$n", fontWeight = FontWeight.Bold) },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+                Text(chosen?.let { "★ $it/10: ${ratingWords[it]}" } ?: " ", color = Red, fontWeight = FontWeight.Medium)
+                error?.let { Text(it, color = Red, fontSize = 14.sp) }
+            }
+        },
+        confirmButton = {
+            Button(enabled = !busy && chosen != null && chosen != current, onClick = {
+                val n = chosen ?: return@Button
+                save({ trakt.rate(item, n) }, "הציון $n/10 נשמר ב-Trakt")
+            }) { Text(if (busy) "שומר..." else "שמור") }
+        },
+        dismissButton = {
+            Row {
+                if (current != null) TextButton(enabled = !busy, onClick = { save({ trakt.unrate(item) }, "הציון הוסר ב-Trakt") }) {
+                    Text("הסר ציון", color = Red)
+                }
+                TextButton(onClick = onClose) { Text("לא עכשיו") }
+            }
+        },
+    )
 }
 
 // ==================================================================== Settings
