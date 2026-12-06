@@ -22,6 +22,16 @@ jobs:
         run: |
           if [ -n "$KP" ] && [ -f signing/release.p12 ]; then echo "HAS_KEY=true" >> "$GITHUB_ENV"; else echo "HAS_KEY=false" >> "$GITHUB_ENV"; fi
 
+      # Reports only whether each key is present and its length, never the value
+      - name: Check the API keys
+        env:
+          A: ${{ secrets.TRAKT_CLIENT_ID }}
+          B: ${{ secrets.TRAKT_CLIENT_SECRET }}
+          C: ${{ secrets.TMDB_API_KEY }}
+        run: |
+          echo "::notice::TRAKT_CLIENT_ID length ${#A}, TRAKT_CLIENT_SECRET length ${#B}, TMDB_API_KEY length ${#C}"
+          if [ -z "$A" ] || [ -z "$B" ]; then echo "::warning::Trakt keys are missing: add TRAKT_CLIENT_ID and TRAKT_CLIENT_SECRET as repository secrets"; fi
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
