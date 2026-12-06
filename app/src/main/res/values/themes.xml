@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="launcher_bg">#C62828</color>
+    <style name="Theme.BarkanWatch" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:statusBarColor">#B71C1C</item>
+    </style>
+</resources>
