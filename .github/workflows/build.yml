@@ -26,11 +26,10 @@ jobs:
       - name: Check the API keys
         env:
           A: ${{ secrets.TRAKT_CLIENT_ID }}
-          B: ${{ secrets.TRAKT_CLIENT_SECRET }}
           C: ${{ secrets.TMDB_API_KEY }}
         run: |
-          echo "::notice::TRAKT_CLIENT_ID length ${#A}, TRAKT_CLIENT_SECRET length ${#B}, TMDB_API_KEY length ${#C}"
-          if [ -z "$A" ] || [ -z "$B" ]; then echo "::warning::Trakt keys are missing: add TRAKT_CLIENT_ID and TRAKT_CLIENT_SECRET as repository secrets"; fi
+          echo "::notice::TRAKT_CLIENT_ID length ${#A}, TMDB_API_KEY length ${#C}"
+          if [ -z "$A" ]; then echo "::warning::The Trakt key is missing: add TRAKT_CLIENT_ID as a repository secret"; fi
 
       - uses: actions/setup-java@v4
         with:
@@ -50,7 +49,6 @@ jobs:
           KEY_ALIAS: barkanwatch
           KEY_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           TRAKT_CLIENT_ID: ${{ secrets.TRAKT_CLIENT_ID }}
-          TRAKT_CLIENT_SECRET: ${{ secrets.TRAKT_CLIENT_SECRET }}
           TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
         run: |
           set -o pipefail
@@ -62,7 +60,6 @@ jobs:
         if: ${{ env.HAS_KEY != 'true' }}
         env:
           TRAKT_CLIENT_ID: ${{ secrets.TRAKT_CLIENT_ID }}
-          TRAKT_CLIENT_SECRET: ${{ secrets.TRAKT_CLIENT_SECRET }}
           TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
         run: |
           set -o pipefail

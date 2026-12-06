@@ -1,6 +1,8 @@
 package com.peretz.barkanwatch
 
 import android.content.Context
+import android.net.Uri
+import android.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -12,6 +14,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
+import java.security.SecureRandom
 import java.time.Instant
 import java.time.LocalDate
 import javax.net.ssl.HttpsURLConnection
@@ -40,7 +44,6 @@ data class UpNext(val show: Title, val next: Episode, val aired: Int, val comple
 data class CalendarEntry(val show: Title, val episode: Episode, val airs: Instant)
 data class Watched(val item: Title, val lastWatched: Instant?, val plays: Int, val rating: Int?)
 data class Listed(val item: Title, val listedAt: Instant?)
-data class DeviceCode(val deviceCode: String, val userCode: String, val url: String, val expiresIn: Int, val interval: Int)
 
 class TraktException(message: String) : Exception(message)
 
@@ -52,9 +55,8 @@ class TraktException(message: String) : Exception(message)
 class Trakt(ctx: Context) {
     private val prefs = ctx.getSharedPreferences("trakt", Context.MODE_PRIVATE)
     private val clientId = BuildConfig.TRAKT_CLIENT_ID
-    private val clientSecret = BuildConfig.TRAKT_CLIENT_SECRET
 
-    val configured get() = clientId.isNotBlank() && clientSecret.isNotBlank()
+    val configured get() = clientId.isNotBlank()
     val loggedIn get() = !prefs.getString("access", null).isNullOrBlank()
     val userName get() = prefs.getString("user", "") ?: ""
 
@@ -119,8 +121,7 @@ class Trakt(ctx: Context) {
         val body = JSONObject()
             .put("refresh_token", token)
             .put("client_id", clientId)
-            .put("client_secret", clientSecret)
-            .put("redirect_uri", "urn:ietf:wg:oauth:2.0:oob")
+            .put("redirect_uri", REDIRECT)
             .put("grant_type", "refresh_token")
         val r = call("POST", "/oauth/token", body, auth = false)
         if (r.code != 200) return false
@@ -128,39 +129,45 @@ class Trakt(ctx: Context) {
         return true
     }
 
-    // ---------------------------------------------------------------- Sign in
+    // ---------------------------------------------------------------- Sign in (OAuth with PKCE)
 
-    suspend fun deviceCode(): DeviceCode = withContext(Dispatchers.IO) {
-        val r = call("POST", "/oauth/device/code", JSONObject().put("client_id", clientId), auth = false)
-        if (r.code != 200) throw TraktException("לא התקבל קוד מ-Trakt (${r.code}). בדוק את ה-Client ID.")
-        val o = JSONObject(r.body)
-        DeviceCode(
-            o.getString("device_code"), o.getString("user_code"),
-            o.optString("verification_url", "https://trakt.tv/activate"),
-            o.optInt("expires_in", 600), o.optInt("interval", 5),
-        )
+    /**
+     * The trakt.tv sign-in page. Trakt sends the browser back to [REDIRECT] with a
+     * one-time code, which [finishLogin] trades for tokens together with the
+     * secret verifier kept on the phone (PKCE: no client secret is needed).
+     */
+    fun loginUrl(): String {
+        val rnd = SecureRandom()
+        fun token(n: Int) = Base64.encodeToString(ByteArray(n).also { rnd.nextBytes(it) }, B64)
+        val verifier = token(48)
+        val state = token(16)
+        prefs.edit().putString("verifier", verifier).putString("state", state).apply()
+        val challenge = Base64.encodeToString(MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray()), B64)
+        return "https://trakt.tv/oauth/authorize?response_type=code" +
+            "&client_id=${Net.enc(clientId)}&redirect_uri=${Net.enc(REDIRECT)}" +
+            "&state=${Net.enc(state)}&code_challenge=${Net.enc(challenge)}&code_challenge_method=S256"
     }
 
-    /** One poll: true when signed in, false while waiting; throws when the code is no longer usable. */
-    suspend fun pollToken(code: DeviceCode): Boolean = withContext(Dispatchers.IO) {
-        val body = JSONObject().put("code", code.deviceCode).put("client_id", clientId).put("client_secret", clientSecret)
-        val r = call("POST", "/oauth/device/token", body, auth = false)
-        when (r.code) {
-            200 -> {
-                saveTokens(r.body)
-                runCatching {
-                    val me = JSONObject(request("GET", "/users/settings")).optJSONObject("user")
-                    val name = me?.optString("name")?.takeIf { it.isNotBlank() } ?: me?.optString("username") ?: ""
-                    prefs.edit().putString("user", name).apply()
-                }
-                true
-            }
-            400, 429 -> false
-            404 -> throw TraktException("הקוד לא תקין.")
-            409 -> throw TraktException("הקוד כבר אושר.")
-            410 -> throw TraktException("תוקף הקוד פג. נסה שוב.")
-            418 -> throw TraktException("הגישה נדחתה ב-Trakt.")
-            else -> throw TraktException("שגיאה ${r.code} בהתחברות. בדוק את ה-Client Secret.")
+    /** Completes the sign-in from the redirect address that Trakt opened. */
+    suspend fun finishLogin(redirect: Uri): Unit = withContext(Dispatchers.IO) {
+        redirect.getQueryParameter("error")?.let { throw TraktException("הגישה לא אושרה ב-Trakt ($it).") }
+        val code = redirect.getQueryParameter("code") ?: throw TraktException("Trakt לא החזיר קוד התחברות.")
+        val state = prefs.getString("state", null)
+        if (state == null || redirect.getQueryParameter("state") != state) throw TraktException("ההתחברות לא הושלמה. נסה שוב.")
+        val body = JSONObject()
+            .put("code", code)
+            .put("client_id", clientId)
+            .put("redirect_uri", REDIRECT)
+            .put("grant_type", "authorization_code")
+            .put("code_verifier", prefs.getString("verifier", "") ?: "")
+        val r = call("POST", "/oauth/token", body, auth = false)
+        prefs.edit().remove("state").remove("verifier").apply()
+        if (r.code != 200) throw TraktException("Trakt סירב להתחברות (${r.code}). בדוק את ה-Client ID ואת כתובת ה-Redirect.")
+        saveTokens(r.body)
+        runCatching {
+            val me = JSONObject(request("GET", "/users/settings")).optJSONObject("user")
+            val name = me?.optString("name")?.takeIf { it.isNotBlank() } ?: me?.optString("username") ?: ""
+            prefs.edit().putString("user", name).apply()
         }
     }
 
@@ -295,5 +302,8 @@ class Trakt(ctx: Context) {
 
     companion object {
         private const val API = "https://api.trakt.tv"
+        /** Must match the Redirect uri saved in the Trakt app settings. */
+        const val REDIRECT = "barkanwatch://auth"
+        private const val B64 = Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP
     }
 }

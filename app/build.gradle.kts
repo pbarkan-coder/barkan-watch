@@ -22,7 +22,6 @@ android {
         versionCode = runNumber
         versionName = "1.0.$runNumber"
         buildConfigField("String", "TRAKT_CLIENT_ID", secret("TRAKT_CLIENT_ID"))
-        buildConfigField("String", "TRAKT_CLIENT_SECRET", secret("TRAKT_CLIENT_SECRET"))
         buildConfigField("String", "TMDB_API_KEY", secret("TMDB_API_KEY"))
     }
 

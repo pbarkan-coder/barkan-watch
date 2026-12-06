@@ -92,7 +92,7 @@ fun App(trakt: Trakt, tmdb: Tmdb, onLoggedIn: () -> Unit) {
             when {
                 !trakt.configured -> Message(
                     "האפליקציה נבנתה בלי המפתחות של Trakt.\n" +
-                        "צריך להוסיף ב-GitHub את הסודות TRAKT_CLIENT_ID ו-TRAKT_CLIENT_SECRET ולבנות גרסה חדשה.",
+                        "צריך להוסיף ב-GitHub את הסוד TRAKT_CLIENT_ID ולבנות גרסה חדשה.",
                 )
                 !loggedIn -> LoginScreen(trakt) { loggedIn = true; onLoggedIn() }
                 else -> MainScreen(trakt, tmdb) { trakt.logout(); loggedIn = false }
@@ -110,32 +110,30 @@ private fun Message(text: String) {
 
 // ==================================================================== Sign in
 
+/** The address Trakt opened after the user approved the sign-in (set by MainActivity). */
+object AuthRedirect {
+    var uri by mutableStateOf<Uri?>(null)
+}
+
 @Composable
 private fun LoginScreen(trakt: Trakt, onDone: () -> Unit) {
     val ctx = LocalContext.current
-    var code by remember { mutableStateOf<DeviceCode?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
-    var attempt by remember { mutableIntStateOf(0) }
+    var working by remember { mutableStateOf(false) }
+    val redirect = AuthRedirect.uri
 
-    LaunchedEffect(attempt) {
-        if (attempt == 0) return@LaunchedEffect
+    LaunchedEffect(redirect) {
+        val r = redirect ?: return@LaunchedEffect
+        AuthRedirect.uri = null
+        working = true
         error = null
         try {
-            val c = trakt.deviceCode()
-            code = c
-            val until = System.currentTimeMillis() + c.expiresIn * 1000L
-            var wait = c.interval.coerceAtLeast(1) * 1000L
-            while (System.currentTimeMillis() < until) {
-                delay(wait)
-                if (trakt.pollToken(c)) { onDone(); return@LaunchedEffect }
-                wait = c.interval.coerceAtLeast(1) * 1000L
-            }
-            code = null
-            error = "תוקף הקוד פג. לחץ שוב \"התחבר\"."
+            trakt.finishLogin(r)
+            onDone()
         } catch (e: Exception) {
-            code = null
             error = errorText(e)
         }
+        working = false
     }
 
     Column(
@@ -145,22 +143,12 @@ private fun LoginScreen(trakt: Trakt, onDone: () -> Unit) {
     ) {
         Text("Barkan Watch", fontSize = 30.sp, fontWeight = FontWeight.Bold, color = Red)
         Text("הסדרות והסרטים שלך ב-Trakt", fontSize = 17.sp)
-        val c = code
-        if (c == null) {
-            Button(onClick = { attempt++ }) { Text("התחבר ל-Trakt") }
-        } else {
-            Text("1. לחץ \"פתח את Trakt\" והתחבר לחשבון.", fontSize = 16.sp)
-            Text("2. הקלד שם את הקוד:", fontSize = 16.sp)
-            Text(c.userCode, fontSize = 34.sp, fontWeight = FontWeight.Bold, letterSpacing = 4.sp)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = {
-                    val cm = ctx.getSystemService(ClipboardManager::class.java)
-                    cm.setPrimaryClip(ClipData.newPlainText("Trakt", c.userCode))
-                }) { Text("העתק קוד") }
-                Button(onClick = { openUrl(ctx, c.url) }) { Text("פתח את Trakt") }
-            }
-            Text("3. אשר את הגישה וחזור לכאן. האפליקציה תמשיך לבד.", fontSize = 16.sp)
+        if (working) {
             CircularProgressIndicator()
+            Text("מתחבר...")
+        } else {
+            Button(onClick = { error = null; openUrl(ctx, trakt.loginUrl()) }) { Text("התחבר ל-Trakt") }
+            Text("ייפתח אתר Trakt. התחבר ואשר את הגישה, והדפדפן יחזיר אותך לאפליקציה.", fontSize = 15.sp, color = Color.Gray)
         }
         error?.let { Text(it, color = Red) }
     }

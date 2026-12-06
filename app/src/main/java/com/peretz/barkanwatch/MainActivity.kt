@@ -1,6 +1,7 @@
 package com.peretz.barkanwatch
 
 import android.Manifest
+import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -15,6 +16,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        takeRedirect(intent)
         val trakt = Trakt(applicationContext)
         val tmdb = Tmdb(applicationContext)
         EpisodeWorker.schedule(applicationContext)
@@ -26,5 +28,16 @@ class MainActivity : ComponentActivity() {
                 })
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        takeRedirect(intent)
+    }
+
+    /** barkanwatch://auth?code=... : Trakt returning from the sign-in page */
+    private fun takeRedirect(intent: Intent?) {
+        val data = intent?.data ?: return
+        if (data.scheme == "barkanwatch" && data.host == "auth") AuthRedirect.uri = data
     }
 }

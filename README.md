@@ -7,5 +7,7 @@
 - **ראיתי**: כל הסרטים והסדרות שראית, עם חיפוש וסינון לפי סוג, שנה, ז'אנר וציון.
 - **רשימה**: רשימת "לראות" של Trakt, עם הוספה, הסרה וחיפוש.
 
-הסודות הנדרשים ב-GitHub: `TRAKT_CLIENT_ID`, `TRAKT_CLIENT_SECRET`, `KEYSTORE_PASSWORD`,
+הסודות הנדרשים ב-GitHub: `TRAKT_CLIENT_ID`, `KEYSTORE_PASSWORD`,
 ולא חובה `TMDB_API_KEY` (שמות בעברית ותמונות).
+
+ב-Trakt, ה-Redirect uri של האפליקציה צריך להיות `barkanwatch://auth` (ההתחברות היא OAuth עם PKCE, בלי Client Secret).
