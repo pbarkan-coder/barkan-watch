@@ -815,13 +815,10 @@ private fun WhereToWatch(tmdb: Tmdb, item: Title, hebrew: String?) {
             val yesVod = has("yes").filter { it !in yesPlus }
             val known = (netflix + yesPlus + yesVod).toSet()
             val other = w.all.filter { it !in known }
-            fun line(label: String, found: List<String>) {
+            listOf("Netflix" to netflix, "yes+" to yesPlus, "yes VOD" to yesVod).forEach { (label, found) ->
                 val text = if (found.isEmpty()) "לא" else "✓ " + found.joinToString(", ")
                 Text("$label: $text", fontSize = 15.sp, color = if (found.isEmpty()) Color.Gray else Color(0xFF2E7D32))
             }
-            line("Netflix", netflix)
-            line("yes+", yesPlus)
-            line("yes VOD", yesVod)
             Text(
                 "אחר: " + (other.joinToString(", ").ifEmpty { "לא נמצא" }),
                 fontSize = 15.sp, color = if (other.isEmpty()) Color.Gray else Color.Black,
