@@ -30,6 +30,7 @@ data class Title(
     val year: Int?,
     val genres: List<String> = emptyList(),
     val overview: String = "",
+    val status: String = "",     // shows: "returning series", "ended", "canceled", "in production"...
 ) {
     val isMovie get() = type == "movie"
     val key get() = "$type:$trakt"
@@ -186,6 +187,7 @@ class Trakt(ctx: Context) {
             o.optInt("year").takeIf { it > 0 },
             genres,
             o.optString("overview").takeIf { it != "null" } ?: "",
+            o.optString("status").takeIf { it != "null" } ?: "",
         )
     }
 
@@ -202,26 +204,98 @@ class Trakt(ctx: Context) {
 
     // ---------------------------------------------------------------- Up next
 
-    /** The next unwatched episode of each show watched recently, newest first. */
-    suspend fun upNext(limit: Int = 40): List<UpNext> = coroutineScope {
-        val shows = JSONArray(get("/sync/watched/shows?extended=noseasons")).objects()
+    /** A show watched to the last aired episode that is still running. */
+    data class Waiting(val show: Title, val next: Episode?, val airs: Instant?, val completed: Int)
+
+    data class UpNextResult(val next: List<UpNext>, val waiting: List<Waiting>)
+
+    /**
+     * For each show watched recently: the next unwatched episode, or, when everything
+     * aired was watched and the show still runs, when the next episode comes out.
+     */
+    suspend fun upNext(limit: Int = 80): UpNextResult = coroutineScope {
+        val shows = JSONArray(get("/sync/watched/shows?extended=full,noseasons")).objects()
             .mapNotNull { o -> title("show", o.optJSONObject("show"))?.let { it to instant(o.optString("last_watched_at")) } }
             .sortedByDescending { it.second ?: Instant.EPOCH }
             .take(limit)
         val gate = Semaphore(6)
-        shows.map { (show, last) ->
+        val results = shows.map { (show, last) ->
             async {
                 gate.withPermit {
-                    runCatching { progress(show, last) }.getOrNull()
+                    runCatching {
+                        val o = JSONObject(get("/shows/${show.trakt}/progress/watched?hidden=false&specials=false&count_specials=false"))
+                        val next = episode(o.optJSONObject("next_episode"))
+                        when {
+                            next != null -> UpNext(show, next, o.optInt("aired"), o.optInt("completed"), last)
+                            show.status != "ended" && show.status != "canceled" -> {
+                                val n = nextAiring(show)
+                                Waiting(show, n?.first, n?.second, o.optInt("completed"))
+                            }
+                            else -> null
+                        }
+                    }.getOrNull()
                 }
             }
-        }.awaitAll().filterNotNull()
+        }.awaitAll()
+        UpNextResult(
+            results.filterIsInstance<UpNext>(),
+            results.filterIsInstance<Waiting>().sortedBy { it.airs ?: Instant.MAX },
+        )
     }
 
     suspend fun progress(show: Title, last: Instant?): UpNext? {
         val o = JSONObject(get("/shows/${show.trakt}/progress/watched?hidden=false&specials=false&count_specials=false"))
         val next = episode(o.optJSONObject("next_episode")) ?: return null
         return UpNext(show, next, o.optInt("aired"), o.optInt("completed"), last)
+    }
+
+    /** The next episode that will air, if Trakt knows it (an empty reply means none is scheduled). */
+    private suspend fun nextAiring(show: Title): Pair<Episode, Instant?>? {
+        val text = get("/shows/${show.trakt}/next_episode?extended=full").trim()
+        if (text.isEmpty() || !text.startsWith("{")) return null
+        val o = JSONObject(text)
+        val ep = episode(o) ?: return null
+        return ep to instant(o.optString("first_aired"))
+    }
+
+    // ---------------------------------------------------------------- Seasons and episodes
+
+    data class EpisodeRow(val episode: Episode, val airs: Instant?, val watched: Boolean)
+    data class Season(val number: Int, val episodes: List<EpisodeRow>)
+
+    /** All seasons of a show (no specials), each episode with whether it was watched. */
+    suspend fun seasons(show: Title): List<Season> = coroutineScope {
+        val list = async { get("/shows/${show.trakt}/seasons?extended=full,episodes") }
+        val progress = async { get("/shows/${show.trakt}/progress/watched?hidden=false&specials=false&count_specials=false") }
+        val seen = HashSet<Pair<Int, Int>>()
+        JSONObject(progress.await()).optJSONArray("seasons")?.objects()?.forEach { s ->
+            s.optJSONArray("episodes")?.objects()?.forEach { e ->
+                if (e.optBoolean("completed")) seen += s.optInt("number") to e.optInt("number")
+            }
+        }
+        JSONArray(list.await()).objects()
+            .filter { it.optInt("number") > 0 }
+            .map { s ->
+                val n = s.optInt("number")
+                Season(n, s.optJSONArray("episodes")?.objects().orEmpty().mapNotNull { e ->
+                    episode(e)?.let { ep -> EpisodeRow(ep, instant(e.optString("first_aired")), (n to ep.number) in seen) }
+                }.sortedBy { it.episode.number })
+            }
+            .sortedBy { it.number }
+    }
+
+    private fun seasonBody(show: Title, season: Int): JSONObject =
+        JSONObject().put("shows", JSONArray().put(JSONObject()
+            .put("ids", JSONObject().put("trakt", show.trakt))
+            .put("seasons", JSONArray().put(JSONObject().put("number", season)))))
+
+    suspend fun markSeason(show: Title, season: Int) { post("/sync/history", seasonBody(show, season)) }
+    suspend fun unmarkSeason(show: Title, season: Int) { post("/sync/history/remove", seasonBody(show, season)) }
+
+    /** Removes every play of the episode (the checkbox in the episode list). */
+    suspend fun unmarkEpisode(ep: Episode) {
+        post("/sync/history/remove", JSONObject().put("episodes",
+            JSONArray().put(JSONObject().put("ids", JSONObject().put("trakt", ep.trakt)))))
     }
 
     // ---------------------------------------------------------------- Calendar

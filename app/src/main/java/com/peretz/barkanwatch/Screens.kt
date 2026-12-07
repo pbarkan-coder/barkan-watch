@@ -169,6 +169,8 @@ private class Ui(
     val undoable: (String, suspend () -> Unit) -> Unit,
     val open: (Title) -> Unit,
     val askRate: (Title) -> Unit,
+    val episodes: (Title) -> Unit,
+    val search: () -> Unit,
 )
 
 private val LocalUi = staticCompositionLocalOf<Ui> { error("Ui not provided") }
@@ -191,6 +193,8 @@ private fun MainScreen(trakt: Trakt, tmdb: Tmdb, onLogout: () -> Unit) {
     val toast: (String) -> Unit = { msg -> scope.launch { snack.showSnackbar(msg) } }
     var details by remember { mutableStateOf<Title?>(null) }
     var rateItem by remember { mutableStateOf<Title?>(null) }
+    var episodesOf by remember { mutableStateOf<Title?>(null) }
+    var searchOpen by rememberSaveable { mutableStateOf(false) }
     val ui = remember {
         Ui(
             undoable = { msg, undo ->
@@ -212,15 +216,18 @@ private fun MainScreen(trakt: Trakt, tmdb: Tmdb, onLogout: () -> Unit) {
             },
             open = { details = it },
             askRate = { rateItem = it },
+            episodes = { episodesOf = it },
+            search = { searchOpen = true },
         )
     }
 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(tab.label) },
+                title = { Text(if (searchOpen) "חיפוש" else tab.label) },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = Red, titleContentColor = Color.White, actionIconContentColor = Color.White),
                 actions = {
+                    IconButton(onClick = { searchOpen = !searchOpen }) { Icon(if (searchOpen) Icons.Default.Close else Icons.Default.Search, "חיפוש") }
                     IconButton(onClick = { refresh++ }) { Icon(Icons.Default.Refresh, "רענן") }
                     IconButton(onClick = { settings = true }) { Icon(Icons.Default.Settings, "הגדרות") }
                 },
@@ -231,7 +238,7 @@ private fun MainScreen(trakt: Trakt, tmdb: Tmdb, onLogout: () -> Unit) {
                 Tab.entries.forEach { t ->
                     NavigationBarItem(
                         selected = tab == t,
-                        onClick = { tab = t },
+                        onClick = { tab = t; searchOpen = false },
                         icon = { Icon(t.icon, null) },
                         label = { Text(t.label, fontSize = 12.sp) },
                     )
@@ -243,7 +250,8 @@ private fun MainScreen(trakt: Trakt, tmdb: Tmdb, onLogout: () -> Unit) {
         CompositionLocalProvider(LocalUi provides ui) {
             Column(Modifier.padding(pad).fillMaxSize()) {
                 UpdateBanner()
-                when (tab) {
+                if (searchOpen) SearchScreen(trakt, tmdb, toast, onClose = { searchOpen = false })
+                else when (tab) {
                     Tab.UpNext -> UpNextScreen(trakt, tmdb, refresh, toast)
                     Tab.Calendar -> CalendarScreen(trakt, tmdb, refresh, toast)
                     Tab.History -> HistoryScreen(trakt, tmdb, refresh)
@@ -254,7 +262,11 @@ private fun MainScreen(trakt: Trakt, tmdb: Tmdb, onLogout: () -> Unit) {
     }
     details?.let { t ->
         DetailsDialog(trakt, tmdb, t, onClose = { details = null }, onChanged = { refresh++ }, toast = toast,
-            onRate = { details = null; rateItem = t })
+            onRate = { details = null; rateItem = t },
+            onEpisodes = if (t.isMovie) null else ({ details = null; episodesOf = t }))
+    }
+    episodesOf?.let { t ->
+        EpisodesDialog(trakt, tmdb, t, onClose = { changed -> episodesOf = null; if (changed) refresh++ }, toast = toast)
     }
     rateItem?.let { t ->
         RateDialog(trakt, tmdb, t, onClose = { rateItem = null }, onSaved = { msg -> rateItem = null; toast(msg); if (tab == Tab.History) refresh++ })
@@ -343,14 +355,25 @@ private fun episodeLine(e: Episode) = e.code + if (e.title.isNotBlank()) ": ${e.
 private fun UpNextScreen(trakt: Trakt, tmdb: Tmdb, refresh: Int, toast: (String) -> Unit) {
     val ui = LocalUi.current
     val (loaded, error, loading) = rememberLoad(refresh) { trakt.upNext() }
-    var list by remember(loaded) { mutableStateOf(loaded) }
+    var list by remember(loaded) { mutableStateOf(loaded?.next) }
+    val waiting = loaded?.waiting.orEmpty()
     var busy by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
     Column {
-        LoadState(loading && list == null, error, list?.isEmpty() == true, "אין סדרות שאתה באמצע שלהן.")
+        LoadState(loading && list == null, error, false, "")
         val shows = list ?: return@Column
         LazyColumn(contentPadding = PaddingValues(vertical = 6.dp)) {
+            item(key = "search") {
+                OutlinedButton(onClick = ui.search, modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp)) {
+                    Icon(Icons.Default.Search, null)
+                    Spacer(Modifier.width(6.dp))
+                    Text("חפש סדרה כדי לסמן עונות ופרקים שראית")
+                }
+            }
+            if (shows.isEmpty() && waiting.isEmpty()) item(key = "empty") {
+                Text("אין סדרות שאתה באמצע שלהן. חפש סדרה למעלה וסמן את הפרקים שראית.", Modifier.padding(16.dp), fontSize = 16.sp)
+            }
             items(shows, key = { it.show.key }) { u ->
                 TitleCard(
                     u.show, tmdb,
@@ -387,6 +410,253 @@ private fun UpNextScreen(trakt: Trakt, tmdb: Tmdb, refresh: Int, toast: (String)
                         ) { Text(if (busy == u.show.key) "..." else "ראיתי") }
                     },
                 )
+            }
+            if (waiting.isNotEmpty()) {
+                item(key = "waiting") {
+                    Text(
+                        "ראית הכל, מחכות לפרקים חדשים", Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 2.dp),
+                        fontWeight = FontWeight.Bold, color = Color.DarkGray, fontSize = 16.sp,
+                    )
+                }
+                items(waiting, key = { "w" + it.show.key }) { w ->
+                    val next = w.next
+                    TitleCard(
+                        w.show, tmdb,
+                        lines = listOf(
+                            when {
+                                next != null && w.airs != null -> "הבא: ${next.code}, ייצא ב-" + w.airs.atZone(zone).format(dateFmt)
+                                next != null -> "הבא: ${next.code}, תאריך עוד לא ידוע"
+                                else -> "עונה חדשה עוד לא הוכרזה"
+                            },
+                            "ראית ${w.completed} פרקים",
+                        ),
+                    )
+                }
+            }
+        }
+    }
+}
+
+// ==================================================================== Search
+
+/** Search in Hebrew goes through TMDB (Trakt knows English names), otherwise straight to Trakt. */
+private suspend fun findTitles(trakt: Trakt, tmdb: Tmdb, q: String): List<Title> =
+    if (Tmdb.hasHebrew(q) && tmdb.enabled) {
+        coroutineScope {
+            tmdb.search(q).map { (id, movie) -> async { runCatching { trakt.byTmdb(id, movie) }.getOrNull() } }
+                .awaitAll().filterNotNull()
+        }
+    } else {
+        trakt.search(q)
+    }
+
+@Composable
+private fun SearchScreen(trakt: Trakt, tmdb: Tmdb, toast: (String) -> Unit, onClose: () -> Unit) {
+    val ui = LocalUi.current
+    val scope = rememberCoroutineScope()
+    var query by rememberSaveable { mutableStateOf("") }
+    var results by remember { mutableStateOf<List<Title>?>(null) }
+    var searching by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf<String?>(null) }
+    androidx.activity.compose.BackHandler(onBack = onClose)
+
+    fun search() {
+        val q = query.trim()
+        if (q.isEmpty()) return
+        searching = true
+        scope.launch {
+            results = try {
+                findTitles(trakt, tmdb, q)
+            } catch (e: Exception) {
+                if (isCancel(e)) throw e
+                toast(errorText(e))
+                null
+            }
+            searching = false
+        }
+    }
+
+    Column {
+        OutlinedTextField(
+            value = query, onValueChange = { query = it },
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
+            singleLine = true,
+            placeholder = { Text(if (tmdb.enabled) "שם של סדרה או סרט, בעברית או באנגלית" else "שם של סדרה או סרט באנגלית") },
+            leadingIcon = { Icon(Icons.Default.Search, null) },
+            trailingIcon = { if (query.isNotEmpty()) IconButton(onClick = { query = ""; results = null }) { Icon(Icons.Default.Clear, "נקה") } },
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { search() }),
+        )
+        if (searching) LinearProgressIndicator(Modifier.fillMaxWidth())
+        val found = results
+        if (found == null) {
+            Text("בסדרה: \"עונות ופרקים\" פותח את כל הפרקים, ושם מסמנים מה ראית, פרק אחד או עונה שלמה.",
+                Modifier.padding(16.dp), color = Color.Gray)
+            return@Column
+        }
+        if (found.isEmpty()) Text("לא נמצאו תוצאות.", Modifier.padding(16.dp))
+        LazyColumn(contentPadding = PaddingValues(vertical = 6.dp)) {
+            items(found, key = { "f" + it.key }) { t ->
+                TitleCard(
+                    t, tmdb,
+                    lines = listOf(kindYear(t), t.overview.take(120)),
+                    actions = {
+                        if (!t.isMovie) {
+                            Button(contentPadding = PaddingValues(horizontal = 10.dp), onClick = { ui.episodes(t) }) { Text("עונות ופרקים", fontSize = 13.sp) }
+                        } else {
+                            Button(enabled = busy == null, contentPadding = PaddingValues(horizontal = 10.dp), onClick = {
+                                busy = t.key
+                                scope.launch {
+                                    try {
+                                        trakt.markMovie(t)
+                                        ui.undoable("סומן כנצפה ב-Trakt") { trakt.undoMovie(t) }
+                                        ui.askRate(t)
+                                    } catch (e: Exception) {
+                                        if (isCancel(e)) throw e
+                                        toast(errorText(e))
+                                    }
+                                    busy = null
+                                }
+                            }) { Text(if (busy == t.key) "..." else "ראיתי") }
+                        }
+                    },
+                )
+            }
+        }
+    }
+}
+
+// ==================================================================== Seasons and episodes
+
+@Composable
+private fun EpisodesDialog(trakt: Trakt, tmdb: Tmdb, show: Title, onClose: (Boolean) -> Unit, toast: (String) -> Unit) {
+    val scope = rememberCoroutineScope()
+    var seasons by remember { mutableStateOf<List<Trakt.Season>?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var open by remember { mutableStateOf(setOf<Int>()) }
+    var busy by remember { mutableStateOf<String?>(null) }
+    var changed by remember { mutableStateOf(false) }
+    val name = tmdb.cached(show)?.hebrew ?: show.title
+    val now = Instant.now()
+
+    suspend fun reload() {
+        val s = trakt.seasons(show)
+        seasons = s
+        if (open.isEmpty()) {
+            // Open the first season that still has an aired, unwatched episode
+            s.firstOrNull { se -> se.episodes.any { !it.watched && (it.airs?.isBefore(now) == true) } }?.let { open = setOf(it.number) }
+        }
+    }
+
+    LaunchedEffect(show.key) {
+        try { reload() } catch (e: Exception) { if (isCancel(e)) throw e; error = errorText(e) }
+    }
+
+    fun doAct(key: String, what: suspend () -> Unit, after: (() -> Unit)? = null) {
+        busy = key
+        scope.launch {
+            try {
+                what()
+                changed = true
+                after?.invoke()
+            } catch (e: Exception) {
+                if (isCancel(e)) throw e
+                toast(errorText(e))
+            }
+            busy = null
+        }
+    }
+
+    androidx.compose.ui.window.Dialog(
+        onDismissRequest = { onClose(changed) },
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(Modifier.fillMaxSize(), color = Color(0xFFF7F2F2)) {
+            Column {
+                Row(Modifier.fillMaxWidth().background(Red).padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(name, Modifier.weight(1f).padding(horizontal = 8.dp), color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    IconButton(onClick = { onClose(changed) }) { Icon(Icons.Default.Close, "סגור", tint = Color.White) }
+                }
+                if (busy != null) LinearProgressIndicator(Modifier.fillMaxWidth())
+                val list = seasons
+                when {
+                    error != null -> Text(error!!, Modifier.padding(16.dp), color = Red)
+                    list == null -> Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                    list.isEmpty() -> Text("אין מידע על עונות ופרקים.", Modifier.padding(16.dp))
+                    else -> LazyColumn(contentPadding = PaddingValues(bottom = 16.dp)) {
+                        list.forEach { season ->
+                            val aired = season.episodes.filter { it.airs?.isBefore(now) == true }
+                            val seen = season.episodes.count { it.watched }
+                            val allSeen = aired.isNotEmpty() && aired.all { it.watched }
+                            val expanded = season.number in open
+                            item(key = "s${season.number}") {
+                                Card(
+                                    Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp)
+                                        .clickable { open = if (expanded) open - season.number else open + season.number },
+                                    colors = CardDefaults.cardColors(containerColor = if (allSeen) Color(0xFFE8F5E9) else Color.White),
+                                ) {
+                                    Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown, null)
+                                        Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
+                                            Text("עונה ${season.number}", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                                            Text("ראית $seen מתוך ${season.episodes.size} פרקים", fontSize = 13.sp, color = Color.Gray)
+                                        }
+                                        val key = "season${season.number}"
+                                        if (allSeen) {
+                                            TextButton(enabled = busy == null, onClick = {
+                                                doAct(key, { trakt.unmarkSeason(show, season.number) }) { scope.launch { runCatching { reload() } } }
+                                            }) { Text("בטל סימון", color = Red) }
+                                        } else if (aired.isNotEmpty()) {
+                                            Button(enabled = busy == null, contentPadding = PaddingValues(horizontal = 10.dp), onClick = {
+                                                doAct(key, { trakt.markSeason(show, season.number) }) {
+                                                    scope.launch { runCatching { reload() } }
+                                                    toast("עונה ${season.number} סומנה ב-Trakt")
+                                                }
+                                            }) { Text("ראיתי את כל העונה", fontSize = 13.sp) }
+                                        }
+                                    }
+                                }
+                            }
+                            if (expanded) {
+                                items(season.episodes, key = { "e${it.episode.trakt}" }) { row ->
+                                    val ep = row.episode
+                                    val hasAired = row.airs?.isBefore(now) == true
+                                    val toggle = {
+                                        doAct("e${ep.trakt}", {
+                                            if (row.watched) trakt.unmarkEpisode(ep) else trakt.markEpisode(ep)
+                                        }) {
+                                            seasons = seasons?.map { s ->
+                                                if (s.number != season.number) s
+                                                else s.copy(episodes = s.episodes.map { if (it.episode.trakt == ep.trakt) it.copy(watched = !row.watched) else it })
+                                            }
+                                        }
+                                    }
+                                    Row(
+                                        Modifier.fillMaxWidth().padding(start = 24.dp, end = 10.dp)
+                                            .clickable(enabled = hasAired && busy == null) { toggle() },
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Checkbox(checked = row.watched, enabled = hasAired && busy == null, onCheckedChange = { toggle() })
+                                        Column(Modifier.weight(1f)) {
+                                            Text("פרק ${ep.number}" + if (ep.title.isNotBlank()) ": ${ep.title}" else "", fontSize = 15.sp,
+                                                maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                            val date = row.airs?.atZone(zone)?.format(dateFmt)
+                                            Text(
+                                                when {
+                                                    date == null -> "תאריך לא ידוע"
+                                                    hasAired -> date
+                                                    else -> "ייצא ב-$date"
+                                                },
+                                                fontSize = 12.sp, color = Color.Gray,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -710,6 +980,7 @@ private fun isCancel(e: Throwable) = e is kotlinx.coroutines.CancellationExcepti
 private fun DetailsDialog(
     trakt: Trakt, tmdb: Tmdb, item: Title,
     onClose: () -> Unit, onChanged: () -> Unit, toast: (String) -> Unit, onRate: () -> Unit,
+    onEpisodes: (() -> Unit)? = null,
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -746,7 +1017,10 @@ private fun DetailsDialog(
                     LinearProgressIndicator(Modifier.fillMaxWidth())
                 } else {
                     Text(rating?.let { "הציון שלך: ★ $it/10 (${ratingWords[it]})" } ?: "עוד לא נתת ציון.")
-                    Button(onClick = onRate) { Text(if (rating == null) "תן ציון" else "שנה ציון") }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = onRate) { Text(if (rating == null) "תן ציון" else "שנה ציון") }
+                        if (onEpisodes != null) OutlinedButton(onClick = onEpisodes) { Text("עונות ופרקים") }
+                    }
                     val p = play
                     if (p != null) {
                         val whenText = p.watchedAt?.atZone(zone)?.format(dateFmt) ?: ""
