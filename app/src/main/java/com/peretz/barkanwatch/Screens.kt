@@ -737,7 +737,8 @@ private fun DetailsDialog(
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (art?.hebrew != null) Text(item.title, color = Color.Gray)
                 Text(kindYear(item) + (item.genres.take(4).takeIf { it.isNotEmpty() }?.joinToString(", ", " · ") { genreName(it) } ?: ""))
-                if (item.overview.isNotBlank()) Text(item.overview.take(400), fontSize = 14.sp, color = Color.DarkGray)
+                val about = art?.overview ?: item.overview
+                if (about.isNotBlank()) Text(about.take(500), fontSize = 14.sp, color = Color.DarkGray)
                 HorizontalDivider()
                 WhereToWatch(tmdb, item, art?.hebrew)
                 HorizontalDivider()
@@ -795,6 +796,9 @@ private fun DetailsDialog(
 @Composable
 private fun WhereToWatch(tmdb: Tmdb, item: Title, hebrew: String?) {
     val ctx = LocalContext.current
+    val store = remember { PlacesStore(ctx.applicationContext) }
+    var manual by remember(item.key) { mutableStateOf(store.get(item)) }
+    var editing by remember { mutableStateOf(false) }
     var where by remember { mutableStateOf<Tmdb.Where?>(null) }
     var loading by remember { mutableStateOf(tmdb.enabled) }
     LaunchedEffect(item.key) {
@@ -802,29 +806,42 @@ private fun WhereToWatch(tmdb: Tmdb, item: Title, hebrew: String?) {
         loading = false
     }
 
-    Text("איפה אפשר לראות", fontWeight = FontWeight.Bold)
+    // What JustWatch says, split into the three services and the rest
     val w = where
+    val auto: Places? = w?.let {
+        fun has(vararg words: String) = it.all.filter { n -> words.any { k -> n.lowercase().contains(k) } }
+        val netflix = has("netflix")
+        val yesPlus = has("yes+", "yes plus", "yesplus", "sting")
+        val yesVod = has("yes").filter { n -> n !in yesPlus }
+        val known = (netflix + yesPlus + yesVod).toSet()
+        Places(netflix.isNotEmpty(), yesPlus.isNotEmpty(), yesVod.isNotEmpty(), it.all.filter { n -> n !in known }.joinToString(", "))
+    }
+    val shown = manual ?: auto
+
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("איפה אפשר לראות", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+        TextButton(onClick = { editing = true }) { Text("עדכן ידנית") }
+    }
     when {
-        loading -> LinearProgressIndicator(Modifier.fillMaxWidth())
-        !tmdb.enabled -> Text("כדי לראות כאן את שירותי הצפייה צריך מפתח TMDB. בינתיים אפשר לחפש:", fontSize = 14.sp, color = Color.Gray)
-        w == null -> Text("המידע לא זמין כרגע.", fontSize = 14.sp, color = Color.Gray)
+        manual == null && loading -> LinearProgressIndicator(Modifier.fillMaxWidth())
+        shown == null -> Text(
+            if (tmdb.enabled) "המידע לא זמין כרגע." else "אין מידע אוטומטי. אפשר לעדכן ידנית או לחפש:",
+            fontSize = 14.sp, color = Color.Gray,
+        )
         else -> {
-            fun has(vararg words: String) = w.all.filter { n -> words.any { n.lowercase().contains(it) } }
-            val netflix = has("netflix")
-            val yesPlus = has("yes+", "yes plus", "yesplus", "sting")
-            val yesVod = has("yes").filter { it !in yesPlus }
-            val known = (netflix + yesPlus + yesVod).toSet()
-            val other = w.all.filter { it !in known }
-            listOf("Netflix" to netflix, "yes+" to yesPlus, "yes VOD" to yesVod).forEach { (label, found) ->
-                val text = if (found.isEmpty()) "לא" else "✓ " + found.joinToString(", ")
-                Text("$label: $text", fontSize = 15.sp, color = if (found.isEmpty()) Color.Gray else Color(0xFF2E7D32))
+            listOf("Netflix" to shown.netflix, "yes+" to shown.yesPlus, "yes VOD" to shown.yesVod).forEach { (label, yes) ->
+                Text("$label: " + if (yes) "✓ כן" else "לא", fontSize = 15.sp, color = if (yes) Color(0xFF2E7D32) else Color.Gray)
             }
             Text(
-                "אחר: " + (other.joinToString(", ").ifEmpty { "לא נמצא" }),
-                fontSize = 15.sp, color = if (other.isEmpty()) Color.Gray else Color.Black,
+                "אחר: " + shown.other.ifBlank { "לא נמצא" },
+                fontSize = 15.sp, color = if (shown.other.isBlank()) Color.Gray else Color.Black,
             )
-            if (w.all.isNotEmpty() && w.stream.isEmpty()) Text("להשכרה או לקנייה בלבד.", fontSize = 13.sp, color = Color.Gray)
-            Text("המידע מ-JustWatch, ולא תמיד מעודכן.", fontSize = 12.sp, color = Color.Gray)
+            if (manual != null) {
+                Text("עודכן ידנית בטלפון הזה.", fontSize = 12.sp, color = Color.Gray)
+            } else {
+                if (w != null && w.all.isNotEmpty() && w.stream.isEmpty()) Text("להשכרה או לקנייה בלבד.", fontSize = 13.sp, color = Color.Gray)
+                Text("המידע מ-JustWatch, ולא תמיד מעודכן. yes חסר בו לעתים קרובות.", fontSize = 12.sp, color = Color.Gray)
+            }
         }
     }
     val q = Net.enc(item.title)
@@ -835,6 +852,53 @@ private fun WhereToWatch(tmdb: Tmdb, item: Title, hebrew: String?) {
         OutlinedButton(onClick = {
             openUrl(ctx, "https://www.google.com/search?q=" + Net.enc((hebrew ?: item.title) + " לצפייה ישירה נטפליקס yes"))
         }, contentPadding = PaddingValues(horizontal = 10.dp)) { Text("חיפוש בגוגל", fontSize = 13.sp) }
+    }
+
+    if (editing) {
+        val start = shown ?: Places(false, false, false, "")
+        var netflix by remember { mutableStateOf(start.netflix) }
+        var yesPlus by remember { mutableStateOf(start.yesPlus) }
+        var yesVod by remember { mutableStateOf(start.yesVod) }
+        var other by remember { mutableStateOf(start.other) }
+        AlertDialog(
+            onDismissRequest = { editing = false },
+            title = { Text("איפה משודר: ${hebrew ?: item.title}") },
+            text = {
+                Column {
+                    listOf(
+                        Triple("Netflix", netflix) { v: Boolean -> netflix = v },
+                        Triple("yes+", yesPlus) { v: Boolean -> yesPlus = v },
+                        Triple("yes VOD", yesVod) { v: Boolean -> yesVod = v },
+                    ).forEach { (label, checked, set) ->
+                        Row(Modifier.fillMaxWidth().clickable { set(!checked) }, verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked = checked, onCheckedChange = set)
+                            Text(label, fontSize = 16.sp)
+                        }
+                    }
+                    OutlinedTextField(
+                        value = other, onValueChange = { other = it },
+                        label = { Text("אחר (למשל HOT, סלקום, Disney+)") },
+                        singleLine = true, modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val p = Places(netflix, yesPlus, yesVod, other.trim())
+                    store.set(item, p)
+                    manual = p
+                    editing = false
+                }) { Text("שמור") }
+            },
+            dismissButton = {
+                Row {
+                    if (manual != null) TextButton(onClick = { store.clear(item); manual = null; editing = false }) {
+                        Text("חזור למידע האוטומטי", color = Red)
+                    }
+                    TextButton(onClick = { editing = false }) { Text("ביטול") }
+                }
+            },
+        )
     }
 }
 

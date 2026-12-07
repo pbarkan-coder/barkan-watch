@@ -8,7 +8,7 @@ import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 
 /** The Hebrew name and the poster of a title, from TMDB. */
-data class Art(val hebrew: String?, val poster: String?)
+data class Art(val hebrew: String?, val poster: String?, val overview: String? = null)
 
 /**
  * TMDB (themoviedb.org) gives Hebrew names and poster images. It is optional:
@@ -24,7 +24,8 @@ class Tmdb(ctx: Context) {
 
     fun cached(item: Title): Art? = item.tmdb?.let { memory[cacheKey(item.isMovie, it)] }
 
-    private fun cacheKey(movie: Boolean, id: Int) = (if (movie) "m" else "t") + id
+    // "2" : cache version (Israeli titles with a Hebrew original name, and the Hebrew overview)
+    private fun cacheKey(movie: Boolean, id: Int) = (if (movie) "m2_" else "t2_") + id
 
     suspend fun art(item: Title): Art? {
         val id = item.tmdb ?: return null
@@ -33,7 +34,7 @@ class Tmdb(ctx: Context) {
         memory[k]?.let { return it }
         prefs.getString(k, null)?.let { s ->
             val o = JSONObject(s)
-            val a = Art(o.optString("h").ifBlank { null }, o.optString("p").ifBlank { null })
+            val a = Art(o.optString("h").ifBlank { null }, o.optString("p").ifBlank { null }, o.optString("o").ifBlank { null })
             memory[k] = a
             return a
         }
@@ -42,13 +43,14 @@ class Tmdb(ctx: Context) {
         } ?: return null
         val o = JSONObject(text)
         val name = o.optString(if (item.isMovie) "title" else "name")
-        val original = o.optString(if (item.isMovie) "original_title" else "original_name")
-        // TMDB falls back to the original name when there is no Hebrew one: keep only real Hebrew
-        val hebrew = name.takeIf { it.isNotBlank() && it != original && hasHebrew(it) }
+        // Without a Hebrew translation TMDB returns the original name: keep it only if it is Hebrew
+        // (an Israeli title's original name is already the Hebrew one)
+        val hebrew = name.takeIf { it.isNotBlank() && hasHebrew(it) }
+        val overview = o.optString("overview").takeIf { it.isNotBlank() && hasHebrew(it) }
         val poster = o.optString("poster_path").takeIf { it.startsWith("/") }?.let { "https://image.tmdb.org/t/p/w185$it" }
-        val a = Art(hebrew, poster)
+        val a = Art(hebrew, poster, overview)
         memory[k] = a
-        prefs.edit().putString(k, JSONObject().put("h", hebrew ?: "").put("p", poster ?: "").toString()).apply()
+        prefs.edit().putString(k, JSONObject().put("h", hebrew ?: "").put("p", poster ?: "").put("o", overview ?: "").toString()).apply()
         return a
     }
 
