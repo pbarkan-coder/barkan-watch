@@ -32,6 +32,8 @@ class EpisodeWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
     override suspend fun doWork(): Result {
         val ctx = applicationContext
         val trakt = Trakt(ctx)
+        // Every few hours also copy to TVmaze what was marked on Trakt elsewhere (the website, other apps)
+        TvMazeSyncWorker.soon(ctx, 0)
         val prefs = ctx.getSharedPreferences("notify", Context.MODE_PRIVATE)
         if (!trakt.loggedIn || !prefs.getBoolean("enabled", true)) return Result.success()
         val now = Instant.now()

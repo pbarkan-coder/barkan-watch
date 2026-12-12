@@ -31,6 +31,8 @@ data class Title(
     val genres: List<String> = emptyList(),
     val overview: String = "",
     val status: String = "",     // shows: "returning series", "ended", "canceled", "in production"...
+    val imdb: String = "",
+    val tvdb: Int? = null,
 ) {
     val isMovie get() = type == "movie"
     val key get() = "$type:$trakt"
@@ -54,6 +56,7 @@ class TraktException(message: String) : Exception(message)
  * receives tokens. The password never passes through the app.
  */
 class Trakt(ctx: Context) {
+    private val app = ctx.applicationContext
     private val prefs = ctx.getSharedPreferences("trakt", Context.MODE_PRIVATE)
     private val clientId = BuildConfig.TRAKT_CLIENT_ID
 
@@ -106,7 +109,12 @@ class Trakt(ctx: Context) {
     }
 
     private suspend fun get(path: String): String = withContext(Dispatchers.IO) { request("GET", path) }
-    private suspend fun post(path: String, body: JSONObject): String = withContext(Dispatchers.IO) { request("POST", path, body) }
+    private suspend fun post(path: String, body: JSONObject): String = withContext(Dispatchers.IO) {
+        request("POST", path, body).also {
+            // Something was marked or unmarked as watched: copy it to TVmaze soon (when connected)
+            if (path.startsWith("/sync/history")) TvMazeSyncWorker.soon(app)
+        }
+    }
 
     private fun saveTokens(json: String) {
         val o = JSONObject(json)
@@ -188,6 +196,8 @@ class Trakt(ctx: Context) {
             genres,
             o.optString("overview").takeIf { it != "null" } ?: "",
             o.optString("status").takeIf { it != "null" } ?: "",
+            ids.optString("imdb").takeIf { it.startsWith("tt") } ?: "",
+            ids.optInt("tvdb").takeIf { it > 0 },
         )
     }
 
@@ -333,6 +343,17 @@ class Trakt(ctx: Context) {
         }
         list.sortedByDescending { it.lastWatched ?: Instant.EPOCH }
     }
+
+    /** Every show watched, with the episodes watched in it as (season, episode) pairs. For the TVmaze sync. */
+    suspend fun watchedEpisodes(): List<Pair<Title, Set<Pair<Int, Int>>>> =
+        JSONArray(get("/sync/watched/shows?extended=full")).objects().mapNotNull { o ->
+            val show = title("show", o.optJSONObject("show")) ?: return@mapNotNull null
+            val seen = HashSet<Pair<Int, Int>>()
+            o.optJSONArray("seasons")?.objects()?.forEach { s ->
+                s.optJSONArray("episodes")?.objects()?.forEach { e -> seen += s.optInt("number") to e.optInt("number") }
+            }
+            show to seen
+        }
 
     // ---------------------------------------------------------------- Watchlist
 

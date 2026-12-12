@@ -420,13 +420,26 @@ private fun UpNextScreen(trakt: Trakt, tmdb: Tmdb, refresh: Int, toast: (String)
                 }
                 items(waiting, key = { "w" + it.show.key }) { w ->
                     val next = w.next
+                    // TVmaze often knows new episodes (Israeli shows especially) before Trakt does
+                    val ctx = LocalContext.current
+                    var tv by remember(w.show.key) { mutableStateOf<TvMaze.Schedule?>(null) }
+                    LaunchedEffect(w.show.key) { tv = runCatching { TvMaze(ctx).schedule(w.show) }.getOrNull() }
+                    val now = Instant.now()
+                    val tvNext = tv?.next
+                    val tvPrev = tv?.previous?.takeIf { it.airs != null && it.airs.isAfter(now.minusSeconds(30L * 86400)) }
                     TitleCard(
                         w.show, tmdb,
-                        lines = listOf(
+                        lines = listOfNotNull(
                             when {
                                 next != null && w.airs != null -> "הבא: ${next.code}, ייצא ב-" + w.airs.atZone(zone).format(dateFmt)
                                 next != null -> "הבא: ${next.code}, תאריך עוד לא ידוע"
+                                tvNext != null -> null
                                 else -> "עונה חדשה עוד לא הוכרזה"
+                            },
+                            tvPrev?.let { "לפי TVmaze יצא: עונה ${it.season}, פרק ${it.number}, ב-" + it.airs!!.atZone(zone).format(dateFmt) },
+                            tvNext?.takeIf { next == null || w.airs == null }?.let {
+                                "לפי TVmaze הבא: עונה ${it.season}, פרק ${it.number}" +
+                                    (it.airs?.let { a -> ", ייצא ב-" + a.atZone(zone).format(dateFmt) } ?: "")
                             },
                             "ראית ${w.completed} פרקים",
                         ),
@@ -1255,7 +1268,7 @@ private fun SettingsDialog(trakt: Trakt, tmdb: Tmdb, onClose: () -> Unit, onLogo
         onDismissRequest = onClose,
         title = { Text("הגדרות") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("מחובר ל-Trakt" + (trakt.userName.takeIf { it.isNotBlank() }?.let { " בתור $it" } ?: ""))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("התראה על פרק חדש", Modifier.weight(1f))
@@ -1266,6 +1279,9 @@ private fun SettingsDialog(trakt: Trakt, tmdb: Tmdb, onClose: () -> Unit, onLogo
                     else "שמות בעברית ותמונות: כבוי. צריך להוסיף את הסוד TMDB_API_KEY ב-GitHub.",
                     fontSize = 14.sp,
                 )
+                HorizontalDivider()
+                TvMazeSettings()
+                HorizontalDivider()
                 Text("גרסה ${BuildConfig.VERSION_NAME}", color = Color.Gray, fontSize = 13.sp)
             }
         },
@@ -1276,6 +1292,52 @@ private fun SettingsDialog(trakt: Trakt, tmdb: Tmdb, onClose: () -> Unit, onLogo
             }
         },
     )
+}
+
+/** Connecting a TVmaze Premium account: everything marked on Trakt is copied to it. */
+@Composable
+private fun TvMazeSettings() {
+    val ctx = LocalContext.current
+    val tv = remember { TvMaze(ctx) }
+    val scope = rememberCoroutineScope()
+    var connected by remember { mutableStateOf(tv.connected) }
+    var user by remember { mutableStateOf(tv.user) }
+    var key by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var msg by remember { mutableStateOf(tv.status) }
+    Text("סנכרון ל-TVmaze", fontWeight = FontWeight.Bold)
+    if (connected) {
+        Text("מחובר בתור ${tv.user}. כל מה שמסומן כנצפה ב-Trakt מועתק ל-TVmaze, וסדרות שעוד משודרות נוספות למעקב.", fontSize = 13.sp)
+        if (msg.isNotBlank()) Text("סנכרון אחרון: $msg", fontSize = 13.sp, color = Color.DarkGray)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { TvMazeSyncWorker.soon(ctx, 0); msg = "הסנכרון התחיל ברקע. בפעם הראשונה זה יכול לקחת כמה דקות." }) { Text("סנכרן עכשיו") }
+            TextButton(onClick = { tv.disconnect(); connected = false; msg = "" }) { Text("נתק", color = Red) }
+        }
+    } else {
+        Text("דורש מנוי TVmaze Premium. את המפתח מוצאים באתר TVmaze, בלוח הבקרה של החשבון (Dashboard), בחלק API.", fontSize = 13.sp, color = Color.DarkGray)
+        OutlinedTextField(user, { user = it }, label = { Text("שם משתמש ב-TVmaze") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(key, { key = it.trim() }, label = { Text("מפתח API") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+            visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation())
+        Button(enabled = !busy && user.isNotBlank() && key.isNotBlank(), onClick = {
+            busy = true; msg = ""
+            tv.user = user; tv.apiKey = key
+            scope.launch {
+                try {
+                    tv.test()
+                    connected = true; key = ""
+                    TvMazeSyncWorker.soon(ctx, 0)
+                    msg = "מחובר. הסנכרון הראשון התחיל ברקע."
+                } catch (e: Exception) {
+                    if (e is kotlinx.coroutines.CancellationException) throw e
+                    tv.disconnect()
+                    msg = (e as? TvMazeException)?.message ?: "אין חיבור ל-TVmaze."
+                } finally {
+                    busy = false
+                }
+            }
+        }) { Text(if (busy) "בודק..." else "התחבר") }
+        if (msg.isNotBlank()) Text(msg, fontSize = 13.sp, color = Red)
+    }
 }
 
 // ==================================================================== Update banner
