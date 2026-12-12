@@ -1294,7 +1294,7 @@ private fun SettingsDialog(trakt: Trakt, tmdb: Tmdb, onClose: () -> Unit, onLogo
     )
 }
 
-/** Connecting a TVmaze Premium account: everything marked on Trakt is copied to it. */
+/** A TVmaze Premium account: import it to Trakt once, and optionally keep copying Trakt to it. */
 @Composable
 private fun TvMazeSettings() {
     val ctx = LocalContext.current
@@ -1304,17 +1304,43 @@ private fun TvMazeSettings() {
     var user by remember { mutableStateOf(tv.user) }
     var key by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
-    var msg by remember { mutableStateOf(tv.status) }
-    Text("סנכרון ל-TVmaze", fontWeight = FontWeight.Bold)
-    if (connected) {
-        Text("מחובר בתור ${tv.user}. כל מה שמסומן כנצפה ב-Trakt מועתק ל-TVmaze, וסדרות שעוד משודרות נוספות למעקב.", fontSize = 13.sp)
-        if (msg.isNotBlank()) Text("סנכרון אחרון: $msg", fontSize = 13.sp, color = Color.DarkGray)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { TvMazeSyncWorker.soon(ctx, 0); msg = "הסנכרון התחיל ברקע. בפעם הראשונה זה יכול לקחת כמה דקות." }) { Text("סנכרן עכשיו") }
-            TextButton(onClick = { tv.disconnect(); connected = false; msg = "" }) { Text("נתק", color = Red) }
+    var msg by remember { mutableStateOf("") }
+    var syncOn by remember { mutableStateOf(tv.syncOn) }
+    var importStatus by remember { mutableStateOf(tv.importStatus) }
+    var syncStatus by remember { mutableStateOf(tv.status) }
+    var confirmImport by remember { mutableStateOf(false) }
+    // The import and the sync run in the background: show their progress while the settings are open
+    LaunchedEffect(Unit) {
+        while (true) {
+            importStatus = tv.importStatus
+            syncStatus = tv.status
+            kotlinx.coroutines.delay(1500)
         }
+    }
+    Text("TVmaze", fontWeight = FontWeight.Bold)
+    if (connected) {
+        Text("מחובר בתור ${tv.user}.", fontSize = 13.sp)
+        Text("ייבוא חד-פעמי: הפרקים שסימנת כנצפים ב-TVmaze יסומנו ב-Trakt (רק מה שעוד לא מסומן שם), " +
+            "וסדרות שבמעקב בלי פרקים שנצפו יתווספו לרשימת הצפייה.", fontSize = 13.sp, color = Color.DarkGray)
+        Button(onClick = {
+            if (confirmImport) { confirmImport = false; TvMazeImportWorker.start(ctx); importStatus = tv.importStatus } else confirmImport = true
+        }) { Text(if (confirmImport) "לחץ שוב לאישור הייבוא" else "ייבא מ-TVmaze ל-Trakt") }
+        if (importStatus.isNotBlank()) Text(importStatus, fontSize = 13.sp)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("העתק אוטומטית כל סימון מ-Trakt ל-TVmaze", Modifier.weight(1f), fontSize = 14.sp)
+            Switch(checked = syncOn, onCheckedChange = {
+                syncOn = it; tv.syncOn = it
+                if (it) TvMazeSyncWorker.soon(ctx, 0)
+            })
+        }
+        if (syncOn) {
+            Text("גם ביטול סימון ב-Trakt יבוטל ב-TVmaze. כדאי להפעיל רק אחרי שהייבוא הסתיים.", fontSize = 12.sp, color = Color.Gray)
+            if (syncStatus.isNotBlank()) Text("סנכרון אחרון: $syncStatus", fontSize = 13.sp, color = Color.DarkGray)
+        }
+        TextButton(onClick = { tv.disconnect(); connected = false; syncOn = false; msg = "" }) { Text("נתק את TVmaze", color = Red) }
     } else {
-        Text("דורש מנוי TVmaze Premium. את המפתח מוצאים באתר TVmaze, בלוח הבקרה של החשבון (Dashboard), בחלק API.", fontSize = 13.sp, color = Color.DarkGray)
+        Text("דורש מנוי TVmaze Premium (יש ניסיון חינם). את המפתח מוצאים באתר TVmaze, בלוח הבקרה של החשבון (Dashboard), בחלק API.",
+            fontSize = 13.sp, color = Color.DarkGray)
         OutlinedTextField(user, { user = it }, label = { Text("שם משתמש ב-TVmaze") }, singleLine = true, modifier = Modifier.fillMaxWidth())
         OutlinedTextField(key, { key = it.trim() }, label = { Text("מפתח API") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
             visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation())
@@ -1325,8 +1351,6 @@ private fun TvMazeSettings() {
                 try {
                     tv.test()
                     connected = true; key = ""
-                    TvMazeSyncWorker.soon(ctx, 0)
-                    msg = "מחובר. הסנכרון הראשון התחיל ברקע."
                 } catch (e: Exception) {
                     if (e is kotlinx.coroutines.CancellationException) throw e
                     tv.disconnect()

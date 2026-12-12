@@ -38,7 +38,17 @@ class TvMaze(ctx: Context) {
         get() = prefs.getString("status", "") ?: ""
         set(v) = prefs.edit().putString("status", v).apply()
 
-    fun disconnect() = prefs.edit().remove("user").remove("key").remove("status").apply()
+    /** Copy Trakt to TVmaze automatically (off unless the user turns it on: it can also remove marks on TVmaze). */
+    var syncOn: Boolean
+        get() = prefs.getBoolean("sync_on", false)
+        set(v) = prefs.edit().putBoolean("sync_on", v).apply()
+
+    /** Progress or result of the import from TVmaze, for the settings screen. */
+    var importStatus: String
+        get() = prefs.getString("import_status", "") ?: ""
+        set(v) = prefs.edit().putString("import_status", v).apply()
+
+    fun disconnect() = prefs.edit().remove("user").remove("key").remove("status").remove("sync_on").apply()
 
     // ---------------------------------------------------------------- HTTP
 
@@ -139,6 +149,96 @@ class TvMaze(ctx: Context) {
         return (0 until a.length()).mapNotNull { a.optJSONObject(it) }
             .filter { it.optInt("number") > 0 }
             .associate { (it.optInt("season") to it.optInt("number")) to it.optInt("id") }
+    }
+
+    // ---------------------------------------------------------------- Import to Trakt (Premium)
+
+    /** A show from the TVmaze account: followed, and/or with episodes marked as watched. */
+    data class Imported(
+        val id: Int, val name: String, val tvdb: Int?, val imdb: String?,
+        val followed: Boolean, val watched: List<Triple<Int, Int, Instant?>>,
+    )
+
+    private fun showInfo(o: JSONObject?): Triple<String, Int?, String?>? {
+        o ?: return null
+        val ext = o.optJSONObject("externals")
+        return Triple(
+            o.optString("name").ifBlank { "?" },
+            ext?.optInt("thetvdb")?.takeIf { it > 0 },
+            ext?.optString("imdb")?.takeIf { it.startsWith("tt") },
+        )
+    }
+
+    /** Reads the followed shows and the episodes marked as watched from the TVmaze account. */
+    suspend fun readAccount(progress: (String) -> Unit): Pair<List<Imported>, Int> {
+        if (!connected) throw TvMazeException("TVmaze לא מחובר.")
+        progress("קורא את הסדרות שבמעקב...")
+        val follows = call("GET", "$API/v1/user/follows/shows?embed=show", auth = true)
+        if (follows.code != 200) throw userError(follows.code)
+        val info = HashMap<Int, Triple<String, Int?, String?>>()
+        val followed = HashSet<Int>()
+        JSONArray(follows.body).let { a ->
+            for (i in 0 until a.length()) {
+                val o = a.optJSONObject(i) ?: continue
+                val id = o.optInt("show_id").takeIf { it > 0 } ?: continue
+                followed += id
+                showInfo(o.optJSONObject("_embedded")?.optJSONObject("show"))?.let { info[id] = it }
+            }
+        }
+
+        progress("קורא את הפרקים שסימנת...")
+        val marks = call("GET", "$API/v1/user/episodes?embed=episode", auth = true)
+        if (marks.code != 200) throw userError(marks.code)
+        data class Mark(val episode: Int, val at: Instant?, var show: Int?, var season: Int?, var number: Int?)
+        val list = ArrayList<Mark>()
+        JSONArray(marks.body).let { a ->
+            for (i in 0 until a.length()) {
+                val o = a.optJSONObject(i) ?: continue
+                if (o.optInt("type") != WATCHED) continue
+                val at = o.optLong("marked_at").takeIf { it > 0 }?.let { Instant.ofEpochSecond(it) }
+                val ep = o.optJSONObject("_embedded")?.optJSONObject("episode")
+                val showHref = ep?.optJSONObject("_links")?.optJSONObject("show")?.optString("href").orEmpty()
+                list += Mark(
+                    o.optInt("episode_id"), at,
+                    showHref.substringAfterLast('/').toIntOrNull(),
+                    ep?.optInt("season")?.takeIf { it > 0 },
+                    ep?.optInt("number")?.takeIf { it > 0 },
+                )
+            }
+        }
+
+        // Marks without their show or numbers: look them up in the episode lists of the followed shows
+        if (list.any { it.show == null || it.season == null || it.number == null }) {
+            val byId = HashMap<Int, Mark>().apply { list.forEach { put(it.episode, it) } }
+            for (show in followed) {
+                if (byId.values.none { it.show == null || it.season == null }) break
+                val r = call("GET", "$API/shows/$show/episodes")
+                if (r.code != 200) continue
+                val a = JSONArray(r.body)
+                for (i in 0 until a.length()) {
+                    val e = a.optJSONObject(i) ?: continue
+                    byId[e.optInt("id")]?.let { m -> m.show = show; m.season = e.optInt("season"); m.number = e.optInt("number") }
+                }
+            }
+        }
+        val unknown = list.count { it.show == null || it.season == null || it.number == null }
+        val good = list.filter { it.show != null && it.season != null && it.number != null && it.number!! > 0 }
+
+        // Names and ids of shows that are watched but not followed
+        val showIds = followed + good.map { it.show!! }
+        for (id in showIds) {
+            if (id in info) continue
+            progress("קורא פרטי סדרות (${info.size}/${showIds.size})...")
+            val r = call("GET", "$API/shows/$id")
+            if (r.code == 200) showInfo(JSONObject(r.body))?.let { info[id] = it }
+        }
+        val byShow = good.groupBy { it.show!! }
+        val shows = showIds.mapNotNull { id ->
+            val (name, tvdb, imdb) = info[id] ?: return@mapNotNull null
+            Imported(id, name, tvdb, imdb, id in followed,
+                byShow[id].orEmpty().map { Triple(it.season!!, it.number!!, it.at) }.distinctBy { it.first to it.second })
+        }.sortedBy { it.name }
+        return shows to unknown
     }
 
     // ---------------------------------------------------------------- User (Premium)

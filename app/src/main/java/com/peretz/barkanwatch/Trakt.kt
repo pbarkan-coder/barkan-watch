@@ -109,8 +109,9 @@ class Trakt(ctx: Context) {
     }
 
     private suspend fun get(path: String): String = withContext(Dispatchers.IO) { request("GET", path) }
-    private suspend fun post(path: String, body: JSONObject): String = withContext(Dispatchers.IO) {
+    private suspend fun post(path: String, body: JSONObject, mirror: Boolean = true): String = withContext(Dispatchers.IO) {
         request("POST", path, body).also {
+            if (!mirror) return@also
             // Something was marked or unmarked as watched: copy it to TVmaze soon (when connected)
             if (path.startsWith("/sync/history")) TvMazeSyncWorker.soon(app)
         }
@@ -431,6 +432,48 @@ class Trakt(ctx: Context) {
         val type = if (movie) "movie" else "show"
         return JSONArray(get("/search/tmdb/$tmdb?type=$type&extended=full")).objects()
             .firstNotNullOfOrNull { title(type, it.optJSONObject(type)) }
+    }
+
+    // ---------------------------------------------------------------- Import (from TVmaze)
+
+    /** The Trakt show for a TheTVDB or IMDb id. */
+    suspend fun showByIds(tvdb: Int?, imdb: String?): Title? {
+        if (tvdb != null) JSONArray(get("/search/tvdb/$tvdb?type=show&extended=full")).objects()
+            .firstNotNullOfOrNull { title("show", it.optJSONObject("show")) }?.let { return it }
+        if (!imdb.isNullOrBlank()) JSONArray(get("/search/imdb/$imdb?type=show&extended=full")).objects()
+            .firstNotNullOfOrNull { title("show", it.optJSONObject("show")) }?.let { return it }
+        return null
+    }
+
+    /**
+     * Marks episodes of one show as watched, each at its time ("released" when unknown).
+     * Returns how many Trakt added.
+     */
+    suspend fun importEpisodes(show: Title, episodes: List<Triple<Int, Int, Instant?>>): Int {
+        if (episodes.isEmpty()) return 0
+        val seasons = JSONArray()
+        episodes.groupBy { it.first }.toSortedMap().forEach { (season, eps) ->
+            seasons.put(JSONObject().put("number", season).put("episodes", JSONArray().apply {
+                eps.forEach { (_, n, at) -> put(JSONObject().put("number", n).put("watched_at", at?.toString() ?: "released")) }
+            }))
+        }
+        val body = JSONObject().put("shows", JSONArray().put(JSONObject()
+            .put("ids", JSONObject().put("trakt", show.trakt)).put("seasons", seasons)))
+        val reply = JSONObject(post("/sync/history", body, mirror = false))
+        return reply.optJSONObject("added")?.optInt("episodes") ?: 0
+    }
+
+    /** Adds a show to the watchlist without starting a TVmaze sync. */
+    suspend fun importToWatchlist(show: Title) { post("/sync/watchlist", idsBody(show), mirror = false) }
+
+    /** The episodes already watched in a show, as (season, episode) pairs. */
+    suspend fun watchedIn(show: Title): Set<Pair<Int, Int>> {
+        val seen = HashSet<Pair<Int, Int>>()
+        JSONObject(get("/shows/${show.trakt}/progress/watched?hidden=false&specials=false&count_specials=false"))
+            .optJSONArray("seasons")?.objects()?.forEach { s ->
+                s.optJSONArray("episodes")?.objects()?.forEach { e -> if (e.optBoolean("completed")) seen += s.optInt("number") to e.optInt("number") }
+            }
+        return seen
     }
 
     companion object {
