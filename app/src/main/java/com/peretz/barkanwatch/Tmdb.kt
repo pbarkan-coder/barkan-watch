@@ -94,6 +94,29 @@ class Tmdb(ctx: Context) {
         }.take(12)
     }
 
+    /** The streaming services TMDB knows in Israel: (id, name). */
+    suspend fun providers(tv: Boolean): List<Pair<Int, String>> {
+        if (!enabled) return emptyList()
+        val text = withContext(Dispatchers.IO) {
+            Net.get("https://api.themoviedb.org/3/watch/providers/${if (tv) "tv" else "movie"}?watch_region=IL&api_key=${Net.enc(key)}")
+        } ?: return emptyList()
+        val a = JSONObject(text).optJSONArray("results") ?: return emptyList()
+        return (0 until a.length()).mapNotNull { a.optJSONObject(it) }
+            .map { it.optInt("provider_id") to it.optString("provider_name") }
+            .filter { it.first > 0 && it.second.isNotBlank() }
+    }
+
+    /** The most popular titles on any of these services in Israel (TMDB ids, one page of 20). */
+    suspend fun onServices(ids: List<Int>, tv: Boolean, page: Int): List<Int> {
+        if (!enabled || ids.isEmpty()) return emptyList()
+        val text = withContext(Dispatchers.IO) {
+            Net.get("https://api.themoviedb.org/3/discover/${if (tv) "tv" else "movie"}?watch_region=IL" +
+                "&with_watch_providers=${ids.joinToString("|")}&sort_by=popularity.desc&page=$page&api_key=${Net.enc(key)}")
+        } ?: return emptyList()
+        val a = JSONObject(text).optJSONArray("results") ?: return emptyList()
+        return (0 until a.length()).mapNotNull { a.optJSONObject(it)?.optInt("id")?.takeIf { id -> id > 0 } }
+    }
+
     companion object {
         fun hasHebrew(s: String) = s.any { it in '֐'..'׿' }
     }

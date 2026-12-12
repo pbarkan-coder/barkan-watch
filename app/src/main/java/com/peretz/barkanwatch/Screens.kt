@@ -471,11 +471,46 @@ private fun SearchScreen(trakt: Trakt, tmdb: Tmdb, toast: (String) -> Unit, onCl
     var results by remember { mutableStateOf<List<Title>?>(null) }
     var searching by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf<String?>(null) }
+    var service by rememberSaveable { mutableStateOf<String?>(null) }
+    var movies by rememberSaveable { mutableStateOf(false) }
+    var serviceNote by remember { mutableStateOf<String?>(null) }
+    var page by remember { mutableIntStateOf(1) }
+    var providerIds by remember { mutableStateOf<List<Int>>(emptyList()) }
     androidx.activity.compose.BackHandler(onBack = onClose)
+
+    /** Popular titles on a streaming service in Israel (TMDB/JustWatch data), shown as Trakt titles. */
+    fun browse(name: String, more: Boolean = false) {
+        searching = true
+        scope.launch {
+            try {
+                if (!more) {
+                    val words = SERVICES.first { it.first == name }.second
+                    val found = tmdb.providers(!movies).filter { (_, n) -> words.any { w -> n.lowercase().contains(w) } }
+                    providerIds = found.map { it.first }
+                    page = 1
+                    serviceNote = if (found.isEmpty()) "TMDB לא מכיר את $name כשירות צפייה בישראל."
+                        else "לפי TMDB (מידע של JustWatch): " + found.joinToString(", ") { it.second } + ". הפופולריים קודם."
+                    results = emptyList()
+                } else page++
+                val ids = tmdb.onServices(providerIds, !movies, page)
+                val gate = kotlinx.coroutines.sync.Semaphore(6)
+                val titles = coroutineScope {
+                    ids.map { id -> async { gate.acquire(); try { runCatching { trakt.byTmdb(id, movies) }.getOrNull() } finally { gate.release() } } }
+                        .awaitAll().filterNotNull()
+                }
+                results = (results.orEmpty() + titles).distinctBy { it.key }
+            } catch (e: Exception) {
+                if (isCancel(e)) throw e
+                toast(errorText(e))
+            }
+            searching = false
+        }
+    }
 
     fun search() {
         val q = query.trim()
         if (q.isEmpty()) return
+        service = null; serviceNote = null
         searching = true
         scope.launch {
             results = try {
@@ -500,6 +535,21 @@ private fun SearchScreen(trakt: Trakt, tmdb: Tmdb, toast: (String) -> Unit, onCl
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
             keyboardActions = KeyboardActions(onSearch = { search() }),
         )
+        if (tmdb.enabled) {
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                SERVICES.forEach { (name, _) ->
+                    FilterChip(selected = service == name, onClick = {
+                        if (service == name) { service = null; serviceNote = null; results = null }
+                        else { service = name; query = ""; browse(name) }
+                    }, label = { Text(name) })
+                }
+                Spacer(Modifier.width(6.dp))
+                FilterChip(selected = !movies, onClick = { movies = false; service?.let { browse(it) } }, label = { Text("סדרות") })
+                FilterChip(selected = movies, onClick = { movies = true; service?.let { browse(it) } }, label = { Text("סרטים") })
+            }
+        }
+        serviceNote?.let { Text(it, Modifier.padding(horizontal = 14.dp, vertical = 2.dp), fontSize = 12.sp, color = Color.Gray) }
         if (searching) LinearProgressIndicator(Modifier.fillMaxWidth())
         val found = results
         if (found == null) {
@@ -507,7 +557,7 @@ private fun SearchScreen(trakt: Trakt, tmdb: Tmdb, toast: (String) -> Unit, onCl
                 Modifier.padding(16.dp), color = Color.Gray)
             return@Column
         }
-        if (found.isEmpty()) Text("לא נמצאו תוצאות.", Modifier.padding(16.dp))
+        if (found.isEmpty() && !searching) Text("לא נמצאו תוצאות.", Modifier.padding(16.dp))
         LazyColumn(contentPadding = PaddingValues(vertical = 6.dp)) {
             items(found, key = { "f" + it.key }) { t ->
                 TitleCard(
@@ -535,9 +585,24 @@ private fun SearchScreen(trakt: Trakt, tmdb: Tmdb, toast: (String) -> Unit, onCl
                     },
                 )
             }
+            if (service != null && providerIds.isNotEmpty() && found.isNotEmpty()) item(key = "more") {
+                TextButton(enabled = !searching, onClick = { service?.let { browse(it, more = true) } },
+                    modifier = Modifier.fillMaxWidth()) { Text(if (searching) "טוען..." else "עוד") }
+            }
         }
     }
 }
+
+/** Streaming services for browsing, with the words that find them in TMDB's list of Israeli services. */
+private val SERVICES = listOf(
+    "yes" to listOf("yes"),
+    "HOT" to listOf("hot"),
+    "Netflix" to listOf("netflix"),
+    "Disney+" to listOf("disney"),
+    "Apple TV+" to listOf("apple tv"),
+    "Prime Video" to listOf("prime video", "amazon"),
+    "Max" to listOf("max"),
+)
 
 // ==================================================================== Seasons and episodes
 
