@@ -187,6 +187,21 @@ private enum class Tab(val label: String, val icon: ImageVector) {
 private fun MainScreen(trakt: Trakt, tmdb: Tmdb, onLogout: () -> Unit) {
     var tab by rememberSaveable { mutableStateOf(Tab.UpNext) }
     var refresh by remember { mutableIntStateOf(0) }
+    // Coming back to the app after a while (an episode may have been watched elsewhere): reload, so the order is current
+    val owner = androidx.compose.ui.platform.LocalLifecycleOwner.current
+    DisposableEffect(owner) {
+        var pausedAt = 0L
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            when (event) {
+                androidx.lifecycle.Lifecycle.Event.ON_PAUSE -> pausedAt = System.currentTimeMillis()
+                androidx.lifecycle.Lifecycle.Event.ON_RESUME ->
+                    if (pausedAt > 0 && System.currentTimeMillis() - pausedAt > 2 * 60_000L) refresh++
+                else -> {}
+            }
+        }
+        owner.lifecycle.addObserver(observer)
+        onDispose { owner.lifecycle.removeObserver(observer) }
+    }
     var settings by remember { mutableStateOf(false) }
     val snack = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()

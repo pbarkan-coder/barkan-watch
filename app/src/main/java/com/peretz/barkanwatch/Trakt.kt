@@ -236,8 +236,10 @@ class Trakt(ctx: Context) {
                     runCatching {
                         val o = JSONObject(get("/shows/${show.trakt}/progress/watched?hidden=false&specials=false&count_specials=false"))
                         val next = episode(o.optJSONObject("next_episode"))
+                        // The show's own progress has the exact time of the last episode watched
+                        val lastSeen = instant(o.optString("last_watched_at")) ?: last
                         when {
-                            next != null -> UpNext(show, next, o.optInt("aired"), o.optInt("completed"), last)
+                            next != null -> UpNext(show, next, o.optInt("aired"), o.optInt("completed"), lastSeen)
                             show.status != "ended" && show.status != "canceled" -> {
                                 val n = nextAiring(show)
                                 Waiting(show, n?.first, n?.second, o.optInt("completed"))
@@ -249,7 +251,8 @@ class Trakt(ctx: Context) {
             }
         }.awaitAll()
         UpNextResult(
-            results.filterIsInstance<UpNext>(),
+            // Most recently watched first
+            results.filterIsInstance<UpNext>().sortedByDescending { it.lastWatched ?: Instant.EPOCH },
             results.filterIsInstance<Waiting>().sortedBy { it.airs ?: Instant.MAX },
         )
     }
