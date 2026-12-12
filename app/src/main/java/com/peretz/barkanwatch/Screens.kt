@@ -476,6 +476,7 @@ private fun SearchScreen(trakt: Trakt, tmdb: Tmdb, toast: (String) -> Unit, onCl
     var serviceNote by remember { mutableStateOf<String?>(null) }
     var page by remember { mutableIntStateOf(1) }
     var providerIds by remember { mutableStateOf<List<Int>>(emptyList()) }
+    val ctx = LocalContext.current
     androidx.activity.compose.BackHandler(onBack = onClose)
 
     /** Popular titles on a streaming service in Israel (TMDB/JustWatch data), shown as Trakt titles. */
@@ -488,9 +489,19 @@ private fun SearchScreen(trakt: Trakt, tmdb: Tmdb, toast: (String) -> Unit, onCl
                     val found = tmdb.providers(!movies).filter { (_, n) -> words.any { w -> n.lowercase().contains(w) } }
                     providerIds = found.map { it.first }
                     page = 1
-                    serviceNote = if (found.isEmpty()) "TMDB לא מכיר את $name כשירות צפייה בישראל."
-                        else "לפי TMDB (מידע של JustWatch): " + found.joinToString(", ") { it.second } + ". הפופולריים קודם."
-                    results = emptyList()
+                    // Titles marked by hand as airing on this service come first
+                    val mine = PlacesStore(ctx).all().filter { (t, p) ->
+                        t.isMovie == movies && when (name) {
+                            "yes" -> p.yesPlus || p.yesVod
+                            "Netflix" -> p.netflix
+                            "כאן 11" -> p.kan
+                            else -> words.any { w -> p.other.lowercase().contains(w) }
+                        }
+                    }.map { it.first }
+                    serviceNote = (if (mine.isNotEmpty()) "${mine.size} שסימנת ידנית קודם. " else "") +
+                        if (found.isEmpty()) "TMDB לא מכיר את $name כשירות צפייה בישראל."
+                        else "אחר כך לפי TMDB (מידע של JustWatch): " + found.joinToString(", ") { it.second } + ", הפופולריים קודם."
+                    results = mine
                 } else page++
                 val ids = tmdb.onServices(providerIds, !movies, page)
                 val gate = kotlinx.coroutines.sync.Semaphore(6)
@@ -596,6 +607,7 @@ private fun SearchScreen(trakt: Trakt, tmdb: Tmdb, toast: (String) -> Unit, onCl
 /** Streaming services for browsing, with the words that find them in TMDB's list of Israeli services. */
 private val SERVICES = listOf(
     "yes" to listOf("yes"),
+    "כאן 11" to listOf("kan", "כאן"),
     "HOT" to listOf("hot"),
     "Netflix" to listOf("netflix"),
     "Disney+" to listOf("disney"),
@@ -1165,8 +1177,9 @@ private fun WhereToWatch(tmdb: Tmdb, item: Title, hebrew: String?) {
         val netflix = has("netflix")
         val yesPlus = has("yes+", "yes plus", "yesplus", "sting")
         val yesVod = has("yes").filter { n -> n !in yesPlus }
-        val known = (netflix + yesPlus + yesVod).toSet()
-        Places(netflix.isNotEmpty(), yesPlus.isNotEmpty(), yesVod.isNotEmpty(), it.all.filter { n -> n !in known }.joinToString(", "))
+        val kan = has("kan", "כאן")
+        val known = (netflix + yesPlus + yesVod + kan).toSet()
+        Places(netflix.isNotEmpty(), yesPlus.isNotEmpty(), yesVod.isNotEmpty(), it.all.filter { n -> n !in known }.joinToString(", "), kan.isNotEmpty())
     }
     val shown = manual ?: auto
 
@@ -1181,7 +1194,7 @@ private fun WhereToWatch(tmdb: Tmdb, item: Title, hebrew: String?) {
             fontSize = 14.sp, color = Color.Gray,
         )
         else -> {
-            listOf("Netflix" to shown.netflix, "yes+" to shown.yesPlus, "yes VOD" to shown.yesVod).forEach { (label, yes) ->
+            listOf("Netflix" to shown.netflix, "yes+" to shown.yesPlus, "yes VOD" to shown.yesVod, "כאן 11" to shown.kan).forEach { (label, yes) ->
                 Text("$label: " + if (yes) "✓ כן" else "לא", fontSize = 15.sp, color = if (yes) Color(0xFF2E7D32) else Color.Gray)
             }
             Text(
@@ -1192,11 +1205,19 @@ private fun WhereToWatch(tmdb: Tmdb, item: Title, hebrew: String?) {
                 Text("עודכן ידנית בטלפון הזה.", fontSize = 12.sp, color = Color.Gray)
             } else {
                 if (w != null && w.all.isNotEmpty() && w.stream.isEmpty()) Text("להשכרה או לקנייה בלבד.", fontSize = 13.sp, color = Color.Gray)
-                Text("המידע מ-JustWatch, ולא תמיד מעודכן. yes חסר בו לעתים קרובות.", fontSize = 12.sp, color = Color.Gray)
+                Text("המידע מ-JustWatch, ולא תמיד מעודכן. yes וכאן חסרים בו לעתים קרובות: אפשר לבדוק באתרים שלהם ולעדכן ידנית.", fontSize = 12.sp, color = Color.Gray)
             }
         }
     }
     val q = Net.enc(item.title)
+    val name = hebrew ?: item.title
+    // The official sites (searched through Google: neither site has a search link the app can rely on)
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        OutlinedButton(onClick = { openUrl(ctx, "https://www.google.com/search?q=" + Net.enc("\"$name\" site:yes.co.il")) },
+            contentPadding = PaddingValues(horizontal = 10.dp)) { Text("בדוק ב-yes", fontSize = 13.sp) }
+        OutlinedButton(onClick = { openUrl(ctx, "https://www.google.com/search?q=" + Net.enc("\"$name\" site:kan.org.il")) },
+            contentPadding = PaddingValues(horizontal = 10.dp)) { Text("בדוק בכאן 11", fontSize = 13.sp) }
+    }
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         OutlinedButton(onClick = { openUrl(ctx, "https://www.justwatch.com/il/search?q=$q") }, contentPadding = PaddingValues(horizontal = 10.dp)) {
             Text("JustWatch", fontSize = 13.sp)
@@ -1212,6 +1233,7 @@ private fun WhereToWatch(tmdb: Tmdb, item: Title, hebrew: String?) {
         var yesPlus by remember { mutableStateOf(start.yesPlus) }
         var yesVod by remember { mutableStateOf(start.yesVod) }
         var other by remember { mutableStateOf(start.other) }
+        var kan by remember { mutableStateOf(start.kan) }
         AlertDialog(
             onDismissRequest = { editing = false },
             title = { Text("איפה משודר: ${hebrew ?: item.title}") },
@@ -1221,6 +1243,7 @@ private fun WhereToWatch(tmdb: Tmdb, item: Title, hebrew: String?) {
                         Triple("Netflix", netflix) { v: Boolean -> netflix = v },
                         Triple("yes+", yesPlus) { v: Boolean -> yesPlus = v },
                         Triple("yes VOD", yesVod) { v: Boolean -> yesVod = v },
+                        Triple("כאן 11 / כאן BOX", kan) { v: Boolean -> kan = v },
                     ).forEach { (label, checked, set) ->
                         Row(Modifier.fillMaxWidth().clickable { set(!checked) }, verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(checked = checked, onCheckedChange = set)
@@ -1236,7 +1259,7 @@ private fun WhereToWatch(tmdb: Tmdb, item: Title, hebrew: String?) {
             },
             confirmButton = {
                 Button(onClick = {
-                    val p = Places(netflix, yesPlus, yesVod, other.trim())
+                    val p = Places(netflix, yesPlus, yesVod, other.trim(), kan)
                     store.set(item, p)
                     manual = p
                     editing = false
