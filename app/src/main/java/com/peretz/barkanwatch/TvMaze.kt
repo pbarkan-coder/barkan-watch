@@ -119,6 +119,14 @@ class TvMaze(ctx: Context) {
         return null
     }
 
+    /** Shows by name (any language TVmaze knows): (name, TheTVDB id, IMDb id), best first. */
+    suspend fun searchShows(q: String): List<Triple<String, Int?, String?>> {
+        val r = call("GET", "$API/search/shows?q=${java.net.URLEncoder.encode(q, "UTF-8")}")
+        if (r.code != 200) return emptyList()
+        val a = JSONArray(r.body)
+        return (0 until a.length()).mapNotNull { showInfo(a.optJSONObject(it)?.optJSONObject("show")) }.take(6)
+    }
+
     data class Airing(val season: Int, val number: Int, val name: String, val airs: Instant?)
     data class Schedule(val previous: Airing?, val next: Airing?)
 

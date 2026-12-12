@@ -467,16 +467,29 @@ private fun UpNextScreen(trakt: Trakt, tmdb: Tmdb, refresh: Int, toast: (String)
 
 // ==================================================================== Search
 
-/** Search in Hebrew goes through TMDB (Trakt knows English names), otherwise straight to Trakt. */
-private suspend fun findTitles(trakt: Trakt, tmdb: Tmdb, q: String): List<Title> =
-    if (Tmdb.hasHebrew(q) && tmdb.enabled) {
-        coroutineScope {
+/**
+ * Search in Hebrew goes through TMDB (Trakt knows English names), otherwise straight to Trakt.
+ * TVmaze is searched too: it knows Israeli shows by their names on TheTVDB (and a TheTVDB link or
+ * "tvdb 12345" finds a show by its id). Its matches come first: they are exact name matches.
+ */
+private suspend fun findTitles(ctx: android.content.Context, trakt: Trakt, tmdb: Tmdb, q: String): List<Title> = coroutineScope {
+    val tvdbId = Regex("""(?:thetvdb\.com/series/|tvdb\s*:?\s*)(\d+)""", RegexOption.IGNORE_CASE).find(q)?.groupValues?.get(1)?.toIntOrNull()
+    if (tvdbId != null) return@coroutineScope listOfNotNull(runCatching { trakt.showByIds(tvdbId, null) }.getOrNull())
+    val main = async {
+        if (Tmdb.hasHebrew(q) && tmdb.enabled) {
             tmdb.search(q).map { (id, movie) -> async { runCatching { trakt.byTmdb(id, movie) }.getOrNull() } }
                 .awaitAll().filterNotNull()
-        }
-    } else {
-        trakt.search(q)
+        } else trakt.search(q)
     }
+    val maze = async {
+        runCatching {
+            TvMaze(ctx).searchShows(q).filter { (name, _, _) -> name.equals(q, true) || name.contains(q, true) }
+                .map { (_, tvdb, imdb) -> async { runCatching { trakt.showByIds(tvdb, imdb) }.getOrNull() } }
+                .awaitAll().filterNotNull()
+        }.getOrDefault(emptyList())
+    }
+    (maze.await() + main.await()).distinctBy { it.key }
+}
 
 @Composable
 private fun SearchScreen(trakt: Trakt, tmdb: Tmdb, toast: (String) -> Unit, onClose: () -> Unit) {
@@ -540,7 +553,7 @@ private fun SearchScreen(trakt: Trakt, tmdb: Tmdb, toast: (String) -> Unit, onCl
         searching = true
         scope.launch {
             results = try {
-                findTitles(trakt, tmdb, q)
+                findTitles(ctx, trakt, tmdb, q)
             } catch (e: Exception) {
                 if (isCancel(e)) throw e
                 toast(errorText(e))
@@ -555,7 +568,7 @@ private fun SearchScreen(trakt: Trakt, tmdb: Tmdb, toast: (String) -> Unit, onCl
             value = query, onValueChange = { query = it },
             modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
             singleLine = true,
-            placeholder = { Text(if (tmdb.enabled) "שם של סדרה או סרט, בעברית או באנגלית" else "שם של סדרה או סרט באנגלית") },
+            placeholder = { Text(if (tmdb.enabled) "שם של סדרה או סרט, בעברית או באנגלית, או קישור TheTVDB" else "שם של סדרה או סרט באנגלית") },
             leadingIcon = { Icon(Icons.Default.Search, null) },
             trailingIcon = { if (query.isNotEmpty()) IconButton(onClick = { query = ""; results = null }) { Icon(Icons.Default.Clear, "נקה") } },
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
