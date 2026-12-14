@@ -527,7 +527,8 @@ private fun SearchScreen(trakt: Trakt, tmdb: Tmdb, toast: (String) -> Unit, onCl
                     // Titles marked by hand as airing on this service come first
                     val mine = PlacesStore(ctx).all().filter { (t, p) ->
                         t.isMovie == movies && when (name) {
-                            "yes" -> p.yesPlus || p.yesVod
+                            "yes" -> p.yes
+                            "קשת 12" -> p.keshet
                             "Netflix" -> p.netflix
                             "כאן 11" -> p.kan
                             else -> words.any { w -> p.other.lowercase().contains(w) }
@@ -643,6 +644,7 @@ private fun SearchScreen(trakt: Trakt, tmdb: Tmdb, toast: (String) -> Unit, onCl
 private val SERVICES = listOf(
     "yes" to listOf("yes"),
     "כאן 11" to listOf("kan", "כאן"),
+    "קשת 12" to listOf("keshet", "קשת", "mako"),
     "HOT" to listOf("hot"),
     "Netflix" to listOf("netflix"),
     "Disney+" to listOf("disney"),
@@ -1191,7 +1193,7 @@ private fun DetailsDialog(
     )
 }
 
-/** Netflix, yes+, yes VOD and the other services in Israel that have the title. */
+/** Netflix, yes, Kan 11, Keshet 12 and the other services in Israel that have the title. */
 @Composable
 private fun WhereToWatch(tmdb: Tmdb, item: Title, hebrew: String?) {
     val ctx = LocalContext.current
@@ -1210,11 +1212,11 @@ private fun WhereToWatch(tmdb: Tmdb, item: Title, hebrew: String?) {
     val auto: Places? = w?.let {
         fun has(vararg words: String) = it.all.filter { n -> words.any { k -> n.lowercase().contains(k) } }
         val netflix = has("netflix")
-        val yesPlus = has("yes+", "yes plus", "yesplus", "sting")
-        val yesVod = has("yes").filter { n -> n !in yesPlus }
+        val yesAll = has("yes", "sting")
+        val keshet = has("keshet", "קשת", "mako")
         val kan = has("kan", "כאן")
-        val known = (netflix + yesPlus + yesVod + kan).toSet()
-        Places(netflix.isNotEmpty(), yesPlus.isNotEmpty(), yesVod.isNotEmpty(), it.all.filter { n -> n !in known }.joinToString(", "), kan.isNotEmpty())
+        val known = (netflix + yesAll + kan + keshet).toSet()
+        Places(netflix.isNotEmpty(), yesAll.isNotEmpty(), false, it.all.filter { n -> n !in known }.joinToString(", "), kan.isNotEmpty(), keshet.isNotEmpty())
     }
     val shown = manual ?: auto
 
@@ -1229,7 +1231,7 @@ private fun WhereToWatch(tmdb: Tmdb, item: Title, hebrew: String?) {
             fontSize = 14.sp, color = Color.Gray,
         )
         else -> {
-            listOf("Netflix" to shown.netflix, "yes+" to shown.yesPlus, "yes VOD" to shown.yesVod, "כאן 11" to shown.kan).forEach { (label, yes) ->
+            listOf("Netflix" to shown.netflix, "yes" to shown.yes, "כאן 11" to shown.kan, "קשת 12" to shown.keshet).forEach { (label, yes) ->
                 Text("$label: " + if (yes) "✓ כן" else "לא", fontSize = 15.sp, color = if (yes) Color(0xFF2E7D32) else Color.Gray)
             }
             Text(
@@ -1265,8 +1267,8 @@ private fun WhereToWatch(tmdb: Tmdb, item: Title, hebrew: String?) {
     if (editing) {
         val start = shown ?: Places(false, false, false, "")
         var netflix by remember { mutableStateOf(start.netflix) }
-        var yesPlus by remember { mutableStateOf(start.yesPlus) }
-        var yesVod by remember { mutableStateOf(start.yesVod) }
+        var yesPlus by remember { mutableStateOf(start.yes) }
+        var keshet by remember { mutableStateOf(start.keshet) }
         var other by remember { mutableStateOf(start.other) }
         var kan by remember { mutableStateOf(start.kan) }
         AlertDialog(
@@ -1276,9 +1278,9 @@ private fun WhereToWatch(tmdb: Tmdb, item: Title, hebrew: String?) {
                 Column {
                     listOf(
                         Triple("Netflix", netflix) { v: Boolean -> netflix = v },
-                        Triple("yes+", yesPlus) { v: Boolean -> yesPlus = v },
-                        Triple("yes VOD", yesVod) { v: Boolean -> yesVod = v },
+                        Triple("yes", yesPlus) { v: Boolean -> yesPlus = v },
                         Triple("כאן 11 / כאן BOX", kan) { v: Boolean -> kan = v },
+                        Triple("קשת 12 (mako)", keshet) { v: Boolean -> keshet = v },
                     ).forEach { (label, checked, set) ->
                         Row(Modifier.fillMaxWidth().clickable { set(!checked) }, verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(checked = checked, onCheckedChange = set)
@@ -1294,7 +1296,7 @@ private fun WhereToWatch(tmdb: Tmdb, item: Title, hebrew: String?) {
             },
             confirmButton = {
                 Button(onClick = {
-                    val p = Places(netflix, yesPlus, yesVod, other.trim(), kan)
+                    val p = Places(netflix, yesPlus, false, other.trim(), kan, keshet)
                     store.set(item, p)
                     manual = p
                     editing = false

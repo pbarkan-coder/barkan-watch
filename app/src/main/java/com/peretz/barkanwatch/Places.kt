@@ -7,8 +7,13 @@ import org.json.JSONObject
  * Where a title airs, as set by hand on this phone. It replaces the automatic
  * information from JustWatch when that is missing or wrong (yes and Kan are often missing).
  */
-data class Places(val netflix: Boolean, val yesPlus: Boolean, val yesVod: Boolean, val other: String, val kan: Boolean = false) {
-    val isEmpty get() = !netflix && !yesPlus && !yesVod && !kan && other.isBlank()
+data class Places(
+    val netflix: Boolean, val yesPlus: Boolean,
+    val yesVod: Boolean,              // no longer offered: counted as yes (marks saved before Keshet 12 replaced it)
+    val other: String, val kan: Boolean = false, val keshet: Boolean = false,
+) {
+    val yes get() = yesPlus || yesVod
+    val isEmpty get() = !netflix && !yes && !kan && !keshet && other.isBlank()
 }
 
 class PlacesStore(ctx: Context) {
@@ -16,14 +21,14 @@ class PlacesStore(ctx: Context) {
 
     private fun parse(s: String): Places? = runCatching {
         val o = JSONObject(s)
-        Places(o.optBoolean("n"), o.optBoolean("p"), o.optBoolean("v"), o.optString("o"), o.optBoolean("k"))
+        Places(o.optBoolean("n"), o.optBoolean("p"), o.optBoolean("v"), o.optString("o"), o.optBoolean("k"), o.optBoolean("c"))
     }.getOrNull()
 
     fun get(item: Title): Places? = prefs.getString(item.key, null)?.let(::parse)
 
     fun set(item: Title, p: Places) {
         prefs.edit().putString(item.key, JSONObject()
-            .put("n", p.netflix).put("p", p.yesPlus).put("v", p.yesVod).put("k", p.kan).put("o", p.other.trim())
+            .put("n", p.netflix).put("p", p.yesPlus).put("v", p.yesVod).put("k", p.kan).put("c", p.keshet).put("o", p.other.trim())
             // the title itself, so the marked titles can be listed (search by service)
             .put("t", JSONObject().put("type", item.type).put("trakt", item.trakt).put("tmdb", item.tmdb ?: 0)
                 .put("slug", item.slug).put("title", item.title).put("year", item.year ?: 0))
