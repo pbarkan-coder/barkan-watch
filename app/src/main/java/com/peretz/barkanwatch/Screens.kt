@@ -475,6 +475,13 @@ private fun UpNextScreen(trakt: Trakt, tmdb: Tmdb, refresh: Int, toast: (String)
 private suspend fun findTitles(ctx: android.content.Context, trakt: Trakt, tmdb: Tmdb, q: String): List<Title> = coroutineScope {
     val tvdbId = Regex("""(?:thetvdb\.com/series/|tvdb\s*:?\s*)(\d+)""", RegexOption.IGNORE_CASE).find(q)?.groupValues?.get(1)?.toIntOrNull()
     if (tvdbId != null) return@coroutineScope listOfNotNull(runCatching { trakt.showByIds(tvdbId, null) }.getOrNull())
+    // An IMDb link or id (tt1234567), or a trakt.tv link
+    Regex("""tt\d{5,}""").find(q)?.value?.let { imdb ->
+        return@coroutineScope listOfNotNull(runCatching { trakt.showByIds(null, imdb) }.getOrNull())
+    }
+    Regex("""trakt\.tv/(shows|movies)/([^/?#\s]+)""").find(q)?.let { m ->
+        return@coroutineScope listOfNotNull(trakt.bySlug(m.groupValues[2], m.groupValues[1] == "movies"))
+    }
     val main = async {
         if (Tmdb.hasHebrew(q) && tmdb.enabled) {
             tmdb.search(q).map { (id, movie) -> async { runCatching { trakt.byTmdb(id, movie) }.getOrNull() } }
@@ -568,7 +575,7 @@ private fun SearchScreen(trakt: Trakt, tmdb: Tmdb, toast: (String) -> Unit, onCl
             value = query, onValueChange = { query = it },
             modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
             singleLine = true,
-            placeholder = { Text(if (tmdb.enabled) "שם של סדרה או סרט, בעברית או באנגלית, או קישור TheTVDB" else "שם של סדרה או סרט באנגלית") },
+            placeholder = { Text(if (tmdb.enabled) "שם בעברית או באנגלית, או קישור IMDb / TheTVDB / Trakt" else "שם של סדרה או סרט באנגלית") },
             leadingIcon = { Icon(Icons.Default.Search, null) },
             trailingIcon = { if (query.isNotEmpty()) IconButton(onClick = { query = ""; results = null }) { Icon(Icons.Default.Clear, "נקה") } },
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),

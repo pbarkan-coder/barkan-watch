@@ -466,6 +466,12 @@ class Trakt(ctx: Context) {
         return reply.optJSONObject("added")?.optInt("episodes") ?: 0
     }
 
+    /** A show or movie by its Trakt address name (from a trakt.tv link). */
+    suspend fun bySlug(slug: String, movie: Boolean): Title? = runCatching {
+        val type = if (movie) "movie" else "show"
+        title(type, JSONObject(get("/${type}s/${Net.enc(slug)}?extended=full")))
+    }.getOrNull()
+
     /** Adds a show to the watchlist without starting a TVmaze sync. */
     suspend fun importToWatchlist(show: Title) { post("/sync/watchlist", idsBody(show), mirror = false) }
 
