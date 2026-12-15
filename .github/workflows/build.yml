@@ -3,6 +3,8 @@ name: Build APK
 on:
   push:
     branches: [main]
+    # Notes and workflow edits don't change the app: no new version for them
+    paths-ignore: ['**.md', '.github/**']
   workflow_dispatch:
 
 permissions:
