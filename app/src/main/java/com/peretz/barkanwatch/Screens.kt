@@ -1405,6 +1405,8 @@ private fun SettingsDialog(trakt: Trakt, tmdb: Tmdb, onClose: () -> Unit, onLogo
                     fontSize = 14.sp,
                 )
                 HorizontalDivider()
+                FileImportSettings()
+                HorizontalDivider()
                 TvMazeSettings()
                 HorizontalDivider()
                 Text("גרסה ${BuildConfig.VERSION_NAME}", color = Color.Gray, fontSize = 13.sp)

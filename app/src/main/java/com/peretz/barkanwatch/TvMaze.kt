@@ -159,6 +159,23 @@ class TvMaze(ctx: Context) {
             .associate { (it.optInt("season") to it.optInt("number")) to it.optInt("id") }
     }
 
+    // ---------------------------------------------------------------- Import from a file (no account needed)
+
+    class ShowEpisodes(val tvdb: Int?, val imdb: String?, val episodes: List<Ep>)
+
+    /** A show's ids and its episodes, without specials. Null when TVmaze has no such show. */
+    suspend fun showEpisodes(id: Int): ShowEpisodes? {
+        val r = call("GET", "$API/shows/$id?embed=episodes")
+        if (r.code == 404) return null
+        if (r.code != 200) throw TvMazeException("שגיאה ${r.code} מ-TVmaze.")
+        val o = JSONObject(r.body)
+        val a = o.optJSONObject("_embedded")?.optJSONArray("episodes") ?: JSONArray()
+        val (_, tvdb, imdb) = showInfo(o) ?: return null
+        return ShowEpisodes(tvdb, imdb, (0 until a.length()).mapNotNull { a.optJSONObject(it) }
+            .filter { it.optInt("number") > 0 }
+            .map { Ep(it.optInt("season"), it.optInt("number"), runCatching { java.time.LocalDate.parse(it.optString("airdate")) }.getOrNull()) })
+    }
+
     // ---------------------------------------------------------------- Import to Trakt (Premium)
 
     /** A show from the TVmaze account: followed, and/or with episodes marked as watched. */

@@ -76,4 +76,8 @@ dependencies {
     implementation("androidx.work:work-runtime-ktx:2.9.1")
     // Poster images
     implementation("io.coil-kt:coil-compose:2.7.0")
+    testImplementation("junit:junit:4.13.2")
 }
+
+// A version isn't released when the import rules fail their tests
+tasks.matching { it.name == "assembleRelease" }.configureEach { dependsOn("testReleaseUnitTest") }

@@ -452,7 +452,9 @@ class Trakt(ctx: Context) {
      * Marks episodes of one show as watched, each at its time ("released" when unknown).
      * Returns how many Trakt added.
      */
-    suspend fun importEpisodes(show: Title, episodes: List<Triple<Int, Int, Instant?>>): Int {
+    suspend fun importEpisodes(show: Title, episodes: List<Triple<Int, Int, Instant?>>): Int = importEpisodes(show.trakt, episodes)
+
+    suspend fun importEpisodes(traktId: Int, episodes: List<Triple<Int, Int, Instant?>>): Int {
         if (episodes.isEmpty()) return 0
         val seasons = JSONArray()
         episodes.groupBy { it.first }.toSortedMap().forEach { (season, eps) ->
@@ -461,7 +463,7 @@ class Trakt(ctx: Context) {
             }))
         }
         val body = JSONObject().put("shows", JSONArray().put(JSONObject()
-            .put("ids", JSONObject().put("trakt", show.trakt)).put("seasons", seasons)))
+            .put("ids", JSONObject().put("trakt", traktId)).put("seasons", seasons)))
         val reply = JSONObject(post("/sync/history", body, mirror = false))
         return reply.optJSONObject("added")?.optInt("episodes") ?: 0
     }
